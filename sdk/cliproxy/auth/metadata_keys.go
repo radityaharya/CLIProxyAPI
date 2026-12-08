@@ -28,6 +28,8 @@ func CanonicalCredentialMetadataKey(key string) string {
 		return "quota_reserve_weekly_percent"
 	case "quota-reserve-override":
 		return "quota_reserve_override"
+	case "draining":
+		return "draining"
 	case "request-retry":
 		return "request_retry"
 	case "request-scoped-errors":

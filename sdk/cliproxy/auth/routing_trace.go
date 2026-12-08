@@ -6,6 +6,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/telemetry"
 )
 
 const defaultRoutingTraceCapacity = 250
@@ -90,6 +92,7 @@ func (b *RoutingTraceBuffer) Record(rec RoutingDecisionRecord) {
 		b.count++
 	}
 	b.mu.Unlock()
+	telemetry.DefaultSSEHub().Publish("routing_decision", rec)
 }
 
 // List returns records in reverse chronological order (newest first).
@@ -231,6 +234,12 @@ func BuildCandidateDecisions(candidates []*Auth, selected *Auth, model string, t
 		if a.Disabled || a.Status == StatusDisabled {
 			dec.Reason = "disabled"
 			dec.Detail = "credential disabled"
+			out = append(out, dec)
+			continue
+		}
+		if a.IsDraining() {
+			dec.Reason = "draining"
+			dec.Detail = "graceful drain active (new sessions blocked)"
 			out = append(out, dec)
 			continue
 		}

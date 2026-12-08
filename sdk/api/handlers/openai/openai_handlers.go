@@ -25,6 +25,7 @@ import (
 	responsesconverter "github.com/router-for-me/CLIProxyAPI/v8/internal/translator/openai/openai/responses"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/api/handlers"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 )
 
 // OpenAIAPIHandler contains the handlers for OpenAI API endpoints.
@@ -103,6 +104,31 @@ func (h *OpenAIAPIHandler) OpenAIModels(c *gin.Context) {
 		}
 
 		filteredModels[i] = filteredModel
+	}
+
+	// Advertise configured virtual models so OpenAI clients can auto-discover them.
+	if vms := coreauth.DefaultVirtualModelStore().List(); len(vms) > 0 {
+		seen := make(map[string]struct{}, len(filteredModels))
+		for _, fm := range filteredModels {
+			if id, ok := fm["id"].(string); ok {
+				seen[strings.ToLower(strings.TrimSpace(id))] = struct{}{}
+			}
+		}
+		for _, vm := range vms {
+			if strings.TrimSpace(vm.ID) == "" || (len(vm.Targets) == 0 && len(vm.Rules) == 0) {
+				continue
+			}
+			key := strings.ToLower(strings.TrimSpace(vm.ID))
+			if _, exists := seen[key]; exists {
+				continue
+			}
+			seen[key] = struct{}{}
+			filteredModels = append(filteredModels, map[string]any{
+				"id":       vm.ID,
+				"object":   "model",
+				"owned_by": "virtual",
+			})
+		}
 	}
 
 	h.WriteModelListResponse(c, h.HandlerType(), gin.H{

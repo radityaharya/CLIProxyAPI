@@ -269,13 +269,18 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 	h.cfg = next
 	if h.authManager != nil {
 		h.authManager.SetQuotaReservePolicy(coreauth.QuotaReservePolicy{
-			Enabled:                    next.Routing.QuotaReserve.Enabled,
-			SessionMinRemainingPercent: next.Routing.QuotaReserve.SessionMinRemainingPercent,
-			WeeklyMinRemainingPercent:  next.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+			Enabled:                     next.Routing.QuotaReserve.Enabled,
+			SessionMinRemainingPercent:  next.Routing.QuotaReserve.SessionMinRemainingPercent,
+			WeeklyMinRemainingPercent:   next.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+			AutoRelaxBeforeResetMinutes: next.Routing.QuotaReserve.AutoRelaxBeforeResetMinutes,
+			Schedules:                   next.Routing.QuotaReserve.Schedules,
 		})
 	}
 	coreauth.SetGlobalFallbackChainsPolicy(next.Routing.FallbackChains)
 	coreauth.DefaultAlertDispatcher().Configure(next.Routing.Alerts)
+	coreauth.DefaultVirtualModelStore().Configure(next.Routing.VirtualModels)
+	coreauth.DefaultClientKeyPolicyStore().Configure(next.Routing.ClientKeys)
+	snapshotConfigFileIfAvailable(h.configFilePath, "config-v8")
 	if prevSecretHash != next.RemoteManagement.SecretKey {
 		h.authCache.invalidate()
 	}

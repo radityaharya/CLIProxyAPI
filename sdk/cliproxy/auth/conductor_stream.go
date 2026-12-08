@@ -12,6 +12,7 @@ import (
 	"github.com/MoeForge/moego/json"
 	"github.com/MoeForge/moego/ojson"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/auth/codex"
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	cliproxyexecutor "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/executor"
 	coreusage "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/usage"
 )
@@ -160,6 +161,39 @@ func validateStreamResult(result *cliproxyexecutor.StreamResult, err error) (*cl
 		return result, &Error{Code: "empty_stream", Message: "upstream stream has no source", Retryable: true}
 	}
 	return result, nil
+}
+
+func (m *Manager) ttftTimeout() time.Duration {
+	if m == nil {
+		return 0
+	}
+	cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
+	if cfg == nil || cfg.Routing.TTFTTimeoutSeconds <= 0 {
+		return 0
+	}
+	return time.Duration(cfg.Routing.TTFTTimeoutSeconds) * time.Second
+}
+
+func readStreamBootstrapWithTTFT(ctx context.Context, ch <-chan cliproxyexecutor.StreamChunk, ttftTimeout time.Duration) ([]cliproxyexecutor.StreamChunk, bool, error) {
+	if ttftTimeout <= 0 {
+		return readStreamBootstrap(ctx, ch)
+	}
+	baseCtx := ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+	ttftCtx, cancel := context.WithTimeout(baseCtx, ttftTimeout)
+	defer cancel()
+	buffered, closed, err := readStreamBootstrap(ttftCtx, ch)
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && baseCtx.Err() == nil {
+		return nil, false, &Error{
+			Code:       "ttft_timeout",
+			Message:    "upstream stream exceeded pre-first-byte TTFT timeout",
+			HTTPStatus: http.StatusGatewayTimeout,
+			Retryable:  true,
+		}
+	}
+	return buffered, closed, err
 }
 
 func readStreamBootstrap(ctx context.Context, ch <-chan cliproxyexecutor.StreamChunk) ([]cliproxyexecutor.StreamChunk, bool, error) {
@@ -1261,7 +1295,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 
 		var preRefreshBootstrapErr error
 		var preRefreshBootstrapHeaders http.Header
-		buffered, closed, bootstrapErr := readStreamBootstrap(attemptCtx, streamResult.Chunks)
+		buffered, closed, bootstrapErr := readStreamBootstrapWithTTFT(attemptCtx, streamResult.Chunks, m.ttftTimeout())
 		syncActiveAuth()
 		bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 		if errCtx := execCtx.Err(); errCtx != nil {
@@ -1305,7 +1339,7 @@ func (m *Manager) executeStreamWithModelPoolAndAttemptHook(ctx context.Context, 
 						streamResult = &cliproxyexecutor.StreamResult{}
 					} else {
 						streamResult = retryStream
-						buffered, closed, bootstrapErr = readStreamBootstrap(attemptCtx, streamResult.Chunks)
+						buffered, closed, bootstrapErr = readStreamBootstrapWithTTFT(attemptCtx, streamResult.Chunks, m.ttftTimeout())
 						syncActiveAuth()
 						bootstrapErr = markUpstreamExecutionAttemptFromContext(attemptCtx, bootstrapErr)
 						if errCtx := execCtx.Err(); errCtx != nil {

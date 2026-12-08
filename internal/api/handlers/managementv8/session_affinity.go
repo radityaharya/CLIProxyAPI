@@ -52,6 +52,19 @@ func (h *Handler) lookupAuth(name, authIndex string) (*coreauth.Auth, bool) {
 	return nil, false
 }
 
+// GetSessionAffinity returns all active sticky session bindings.
+func (h *Handler) GetSessionAffinity(c *gin.Context) {
+	if h == nil || h.authManager == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "core auth manager unavailable"})
+		return
+	}
+	sessions := h.authManager.ListActiveSessions()
+	c.JSON(http.StatusOK, gin.H{
+		"sessions": sessions,
+		"count":    len(sessions),
+	})
+}
+
 // DeleteSessionAffinity releases session affinity bindings for either a single
 // session (session_id) or every session bound to a single credential
 // (auth_index and/or name). In-flight requests are unaffected.

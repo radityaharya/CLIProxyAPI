@@ -487,6 +487,20 @@ func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.Raw
 			}
 		} else if rootAuthFileField(fieldPath) == coreauth.MetadataKeyQuotaReserveOverride {
 			return &authFileFieldPatchError{message: "quota_reserve_override does not support nested fields"}
+		} else if fieldPath == coreauth.MetadataKeyDraining {
+			if value == nil {
+				delete(targetAuth.Metadata, fieldPath)
+			} else {
+				b, okBool := value.(bool)
+				if !okBool {
+					return &authFileFieldPatchError{message: "draining must be a boolean or null"}
+				}
+				if b {
+					targetAuth.Metadata[fieldPath] = true
+				} else {
+					delete(targetAuth.Metadata, fieldPath)
+				}
+			}
 		} else if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
 		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {

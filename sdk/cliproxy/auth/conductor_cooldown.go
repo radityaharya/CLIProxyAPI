@@ -184,15 +184,19 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 		m.rescheduleAntigravityRefreshLoop()
 	}
 	nextReservePolicy := QuotaReservePolicy{
-		Enabled:                    cfg.Routing.QuotaReserve.Enabled,
-		SessionMinRemainingPercent: cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
-		WeeklyMinRemainingPercent:  cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+		Enabled:                     cfg.Routing.QuotaReserve.Enabled,
+		SessionMinRemainingPercent:  cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:   cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+		AutoRelaxBeforeResetMinutes: cfg.Routing.QuotaReserve.AutoRelaxBeforeResetMinutes,
+		Schedules:                   cfg.Routing.QuotaReserve.Schedules,
 	}.Normalize()
 	prevReservePolicy := GlobalQuotaReservePolicy()
 	SetGlobalQuotaReservePolicy(nextReservePolicy)
 	SetGlobalFallbackChainsPolicy(cfg.Routing.FallbackChains)
 	DefaultAlertDispatcher().Configure(cfg.Routing.Alerts)
-	if prevReservePolicy != nextReservePolicy && m.scheduler != nil {
+	DefaultVirtualModelStore().Configure(cfg.Routing.VirtualModels)
+	DefaultClientKeyPolicyStore().Configure(cfg.Routing.ClientKeys)
+	if !prevReservePolicy.Equal(nextReservePolicy) && m.scheduler != nil {
 		m.scheduler.reevaluateAll(time.Now())
 	}
 	clearedCooldowns := m.clearDisabledCooldownStates(cfg)
@@ -216,7 +220,7 @@ func (m *Manager) SetQuotaReservePolicy(policy QuotaReservePolicy) {
 	normalized := policy.Normalize()
 	prev := GlobalQuotaReservePolicy()
 	SetGlobalQuotaReservePolicy(normalized)
-	if m != nil && m.scheduler != nil && prev != normalized {
+	if m != nil && m.scheduler != nil && !prev.Equal(normalized) {
 		m.scheduler.reevaluateAll(time.Now())
 	}
 }
@@ -3151,6 +3155,9 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	}
 	if authSnapshot != nil && newlyReservedBlock.Blocked {
 		emitQuotaReserveAlert(authSnapshot, newlyReservedBlock)
+	}
+	if authSnapshot != nil && !result.SkipQuotaObservation {
+		recordBurnSamplesAndAlert(authSnapshot, now)
 	}
 	if authSnapshot != nil && (scheduleUnauthorizedRefresh || terminalAntigravityGrant || hasUnauthorizedAuthFailure(authSnapshot)) {
 		label := strings.TrimSpace(authSnapshot.Label)

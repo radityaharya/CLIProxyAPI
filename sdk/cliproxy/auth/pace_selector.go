@@ -295,7 +295,8 @@ func ComputeAuthPaceScore(auth *Auth, model string, now time.Time) AuthPaceSnaps
 		sumSlack += w.PaceSlack
 	}
 	avgSlack := sumSlack / float64(len(windows))
-	score := math.Round((0.65*minSlack+0.35*avgSlack)*10) / 10
+	healthPenalty := DefaultAuthHealthTracker().SoftPenalty(auth.ID)
+	score := math.Round((0.65*minSlack+0.35*avgSlack+healthPenalty)*10) / 10
 
 	status := "on_pace"
 	if score >= 5.0 {

@@ -52,6 +52,11 @@ func (h *BaseAPIHandler) executeWithAuthManager(ctx context.Context, handlerType
 
 func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) ([]byte, http.Header, *interfaces.ErrorMessage) {
 	originalRequestedModel := modelName
+	resolvedModel, clientKey, policyErr := h.resolveVirtualModelAndKeyPolicy(ctx, modelName, rawJSON, false, &execOptions)
+	if policyErr != nil {
+		return nil, nil, policyErr
+	}
+	modelName = resolvedModel
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
 	var routeDecision modelRouteDecision
@@ -77,6 +82,15 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	}
 	if errMsg != nil {
 		return nil, nil, errMsg
+	}
+	if clientKey != "" {
+		providers = coreauth.DefaultClientKeyPolicyStore().FilterProvidersForKey(clientKey, providers)
+		if len(providers) == 0 {
+			return nil, nil, &interfaces.ErrorMessage{
+				StatusCode: http.StatusForbidden,
+				Error:      fmt.Errorf("no permitted provider for model %q under this client API key", modelName),
+			}
+		}
 	}
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {

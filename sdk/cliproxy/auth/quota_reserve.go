@@ -10,12 +10,15 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	internalconfig "github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 )
 
 const (
 	MetadataKeyQuotaReserve5hPercent     = "quota_reserve_5h_percent"
 	MetadataKeyQuotaReserveWeeklyPercent = "quota_reserve_weekly_percent"
 	MetadataKeyQuotaReserveOverride      = "quota_reserve_override"
+	MetadataKeyDraining                  = "draining"
 
 	quotaReserveEpsilon          = 1e-6
 	quotaReserveFallbackDuration = 5 * time.Minute
@@ -23,15 +26,50 @@ const (
 
 // QuotaReservePolicy holds the global minimum remaining quota floors enforced across credentials.
 type QuotaReservePolicy struct {
-	Enabled                    bool    `json:"enabled"`
-	SessionMinRemainingPercent float64 `json:"session_min_remaining_percent"`
-	WeeklyMinRemainingPercent  float64 `json:"weekly_min_remaining_percent"`
+	Enabled                     bool                                  `json:"enabled"`
+	SessionMinRemainingPercent  float64                               `json:"session_min_remaining_percent"`
+	WeeklyMinRemainingPercent   float64                               `json:"weekly_min_remaining_percent"`
+	AutoRelaxBeforeResetMinutes int                                   `json:"auto_relax_before_reset_minutes,omitempty"`
+	Schedules                   []internalconfig.QuotaReserveSchedule `json:"schedules,omitempty"`
+}
+
+// Equal reports whether two reserve policies have identical enforcement settings.
+func (p QuotaReservePolicy) Equal(other QuotaReservePolicy) bool {
+	if p.Enabled != other.Enabled ||
+		p.SessionMinRemainingPercent != other.SessionMinRemainingPercent ||
+		p.WeeklyMinRemainingPercent != other.WeeklyMinRemainingPercent ||
+		p.AutoRelaxBeforeResetMinutes != other.AutoRelaxBeforeResetMinutes ||
+		len(p.Schedules) != len(other.Schedules) {
+		return false
+	}
+	for i := range p.Schedules {
+		a, b := p.Schedules[i], other.Schedules[i]
+		if a.Name != b.Name || a.Start != b.Start || a.End != b.End || a.Timezone != b.Timezone ||
+			a.SessionMinRemainingPercent != b.SessionMinRemainingPercent ||
+			a.WeeklyMinRemainingPercent != b.WeeklyMinRemainingPercent ||
+			strings.Join(a.Days, ",") != strings.Join(b.Days, ",") {
+			return false
+		}
+	}
+	return true
 }
 
 // Normalize clamps percentages into [0, 99] and zeroes invalid floats.
 func (p QuotaReservePolicy) Normalize() QuotaReservePolicy {
 	p.SessionMinRemainingPercent = clampQuotaReservePercent(p.SessionMinRemainingPercent)
 	p.WeeklyMinRemainingPercent = clampQuotaReservePercent(p.WeeklyMinRemainingPercent)
+	if p.AutoRelaxBeforeResetMinutes < 0 {
+		p.AutoRelaxBeforeResetMinutes = 0
+	}
+	if len(p.Schedules) > 0 {
+		copied := make([]internalconfig.QuotaReserveSchedule, len(p.Schedules))
+		for i, s := range p.Schedules {
+			s.SessionMinRemainingPercent = clampQuotaReservePercent(s.SessionMinRemainingPercent)
+			s.WeeklyMinRemainingPercent = clampQuotaReservePercent(s.WeeklyMinRemainingPercent)
+			copied[i] = s
+		}
+		p.Schedules = copied
+	}
 	return p
 }
 
@@ -188,28 +226,115 @@ func (a *Auth) QuotaReserveBypass() bool {
 	return false
 }
 
+// IsDraining reports whether this credential is in graceful drain mode (rejecting new sessions).
+func (a *Auth) IsDraining() bool {
+	if a == nil || a.Metadata == nil {
+		return false
+	}
+	if raw, ok := a.Metadata[MetadataKeyDraining]; ok && raw != nil {
+		if parsed, okBool := parseMetadataBool(raw); okBool {
+			return parsed
+		}
+	}
+	return false
+}
+
+// ActiveScheduleAt resolves the matching time-of-day reserve schedule rule at now, if any.
+func (p QuotaReservePolicy) ActiveScheduleAt(now time.Time) (internalconfig.QuotaReserveSchedule, bool) {
+	if !p.Enabled || len(p.Schedules) == 0 {
+		return internalconfig.QuotaReserveSchedule{}, false
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for _, sched := range p.Schedules {
+		loc := time.UTC
+		if tz := strings.TrimSpace(sched.Timezone); tz != "" {
+			if loaded, err := time.LoadLocation(tz); err == nil {
+				loc = loaded
+			}
+		}
+		localNow := now.In(loc)
+		if len(sched.Days) > 0 {
+			dayShort := strings.ToLower(localNow.Weekday().String()[:3])
+			matchedDay := false
+			for _, d := range sched.Days {
+				dn := strings.ToLower(strings.TrimSpace(d))
+				if dn == dayShort || dn == "*" || dn == "all" {
+					matchedDay = true
+					break
+				}
+			}
+			if !matchedDay {
+				continue
+			}
+		}
+		startMin, okStart := parseHHMMMinutes(sched.Start)
+		endMin, okEnd := parseHHMMMinutes(sched.End)
+		if !okStart || !okEnd {
+			continue
+		}
+		curMin := localNow.Hour()*60 + localNow.Minute()
+		inRange := false
+		if startMin <= endMin {
+			inRange = curMin >= startMin && curMin < endMin
+		} else {
+			// Overnight wrap (e.g., 22:00 -> 07:00)
+			inRange = curMin >= startMin || curMin < endMin
+		}
+		if inRange {
+			return sched, true
+		}
+	}
+	return internalconfig.QuotaReserveSchedule{}, false
+}
+
+func parseHHMMMinutes(raw string) (int, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ":")
+	if len(parts) != 2 {
+		return 0, false
+	}
+	h, errH := strconv.Atoi(parts[0])
+	m, errM := strconv.Atoi(parts[1])
+	if errH != nil || errM != nil || h < 0 || h > 23 || m < 0 || m > 59 {
+		return 0, false
+	}
+	return h*60 + m, true
+}
+
 // EffectiveQuotaReserveForAuth resolves the effective 5h/session and weekly reserve floors
 // for a credential given a global policy.
 func EffectiveQuotaReserveForAuth(auth *Auth, policy QuotaReservePolicy) (sessionMin float64, weeklyMin float64, bypassed bool) {
+	return EffectiveQuotaReserveForAuthAt(auth, policy, time.Now())
+}
+
+// EffectiveQuotaReserveForAuthAt resolves the effective floors at a specific timestamp (applying schedules).
+func EffectiveQuotaReserveForAuthAt(auth *Auth, policy QuotaReservePolicy, now time.Time) (sessionMin float64, weeklyMin float64, bypassed bool) {
 	policy = policy.Normalize()
 	if auth != nil && auth.QuotaReserveBypass() {
 		return 0, 0, true
+	}
+	baseSession := policy.SessionMinRemainingPercent
+	baseWeekly := policy.WeeklyMinRemainingPercent
+	if sched, okSched := policy.ActiveScheduleAt(now); okSched {
+		baseSession = sched.SessionMinRemainingPercent
+		baseWeekly = sched.WeeklyMinRemainingPercent
 	}
 	if auth != nil {
 		if v, ok := auth.QuotaReserve5hOverride(); ok {
 			sessionMin = v
 		} else if policy.Enabled {
-			sessionMin = policy.SessionMinRemainingPercent
+			sessionMin = baseSession
 		}
 		if v, ok := auth.QuotaReserveWeeklyOverride(); ok {
 			weeklyMin = v
 		} else if policy.Enabled {
-			weeklyMin = policy.WeeklyMinRemainingPercent
+			weeklyMin = baseWeekly
 		}
 		return sessionMin, weeklyMin, false
 	}
 	if policy.Enabled {
-		return policy.SessionMinRemainingPercent, policy.WeeklyMinRemainingPercent, false
+		return baseSession, baseWeekly, false
 	}
 	return 0, 0, false
 }
@@ -253,7 +378,7 @@ func EvaluateQuotaReserveWithPolicy(auth *Auth, model string, now time.Time, pol
 	if now.IsZero() {
 		now = time.Now()
 	}
-	sessionMin, weeklyMin, bypassed := EffectiveQuotaReserveForAuth(auth, policy)
+	sessionMin, weeklyMin, bypassed := EffectiveQuotaReserveForAuthAt(auth, policy, now)
 	if bypassed || (sessionMin <= 0 && weeklyMin <= 0) {
 		return QuotaReserveBlock{}
 	}
@@ -268,9 +393,14 @@ func EvaluateQuotaReserveWithPolicy(auth *Auth, model string, now time.Time, pol
 	observedAt := auth.Quota.ObservedAt
 
 	provider := strings.ToLower(strings.TrimSpace(auth.Provider))
+	relaxWindow := time.Duration(policy.AutoRelaxBeforeResetMinutes) * time.Minute
 	var best QuotaReserveBlock
 	consider := func(windowLabel string, remainingPercent float64, floor float64, resetAt time.Time) {
 		if floor <= 0 || math.IsNaN(remainingPercent) || math.IsInf(remainingPercent, 0) {
+			return
+		}
+		if relaxWindow > 0 && !resetAt.IsZero() && resetAt.After(now) && resetAt.Sub(now) <= relaxWindow {
+			// Pre-reset auto-relax: let expiring quota burn instead of going to waste.
 			return
 		}
 		if remainingPercent < 0 {

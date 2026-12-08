@@ -1272,6 +1272,9 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 	if auth.Disabled || auth.Status == StatusDisabled {
 		return true, blockReasonDisabled, time.Time{}
 	}
+	if auth.IsDraining() {
+		return true, blockReasonOther, time.Time{}
+	}
 	if codexRefreshMissingAccessForRequest(ctx, auth, clientHeaders...) {
 		return true, blockReasonOther, time.Time{}
 	}

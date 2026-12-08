@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	sdkaccess "github.com/router-for-me/CLIProxyAPI/v8/sdk/access"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 )
 
@@ -95,6 +96,17 @@ func (p *provider) Authenticate(_ context.Context, r *http.Request) (*sdkaccess.
 				Principal: candidate.value,
 				Metadata: map[string]string{
 					"source": candidate.source,
+				},
+			}, nil
+		}
+		if ck, okCK := coreauth.DefaultClientKeyPolicyStore().Lookup(candidate.value); okCK {
+			return &sdkaccess.Result{
+				Provider:  p.Identifier(),
+				Principal: candidate.value,
+				Metadata: map[string]string{
+					"source":          candidate.source,
+					"client_key_id":   ck.ID,
+					"client_key_name": ck.Name,
 				},
 			}, nil
 		}

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"time"
 
 	"github.com/MoeForge/moego/json"
 	"github.com/gin-gonic/gin"
@@ -472,6 +473,14 @@ func (h *BaseAPIHandler) executeStreamWithAuthManager(ctx context.Context, handl
 
 func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context, entryProtocol, exitProtocol, modelName string, rawJSON []byte, alt string, allowImageModel bool, execOptions modelExecutionOptions) (<-chan []byte, http.Header, <-chan *interfaces.ErrorMessage) {
 	originalRequestedModel := modelName
+	resolvedModel, _, policyErr := h.resolveVirtualModelAndKeyPolicy(ctx, modelName, rawJSON, true, &execOptions)
+	if policyErr != nil {
+		errChan := make(chan *interfaces.ErrorMessage, 1)
+		errChan <- policyErr
+		close(errChan)
+		return nil, nil, errChan
+	}
+	modelName = resolvedModel
 	// Speech-only models are reachable solely through the speech entry protocol.
 	execOptions.AllowSpeechModel = isModelExecutionSpeechProtocol(entryProtocol)
 	var routeDecision modelRouteDecision
@@ -500,6 +509,25 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 		return nil, nil, errChan
 	}
 	providers = adjustExecutionProvidersForEntryProtocol(entryProtocol, providers)
+	if ck := extractClientAPIKeyFromContext(ctx, execOptions.Headers); ck != "" {
+		allowed, code, reason := coreauth.DefaultClientKeyPolicyStore().CheckAccess(ck, modelName, time.Now().UTC())
+		if !allowed {
+			errChan := make(chan *interfaces.ErrorMessage, 1)
+			errChan <- &interfaces.ErrorMessage{StatusCode: code, Error: fmt.Errorf("%s", reason)}
+			close(errChan)
+			return nil, nil, errChan
+		}
+		providers = coreauth.DefaultClientKeyPolicyStore().FilterProvidersForKey(ck, providers)
+		if len(providers) == 0 {
+			errChan := make(chan *interfaces.ErrorMessage, 1)
+			errChan <- &interfaces.ErrorMessage{
+				StatusCode: http.StatusForbidden,
+				Error:      fmt.Errorf("no permitted provider for model %q under this client API key", modelName),
+			}
+			close(errChan)
+			return nil, nil, errChan
+		}
+	}
 	reqMeta := requestExecutionMetadata(ctx)
 	if execOptions.Path != "" {
 		reqMeta[coreexecutor.RequestPathMetadataKey] = execOptions.Path

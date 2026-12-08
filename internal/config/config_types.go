@@ -866,6 +866,95 @@ type RoutingConfig struct {
 
 	// Alerts configures debounced webhook/push notifications for routing and credential events.
 	Alerts AlertsConfig `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+
+	// QuotaPoller configures the server-side background quota poller and reset watcher.
+	QuotaPoller QuotaPollerConfig `yaml:"quota-poller,omitempty" json:"quota-poller,omitempty"`
+
+	// Telemetry configures persistent usage rollups, burn-rate snapshots, and config history
+	// (embedded bbolt by default, optional PostgreSQL via postgres-dsn).
+	Telemetry TelemetryConfig `yaml:"telemetry,omitempty" json:"telemetry,omitempty"`
+
+	// TTFTTimeoutSeconds cancels and fails over stalled pre-first-byte streaming attempts.
+	TTFTTimeoutSeconds int `yaml:"ttft-timeout-seconds,omitempty" json:"ttft-timeout-seconds,omitempty"`
+
+	// VirtualModels defines cross-provider virtual model aliases and context-aware routing rules.
+	VirtualModels []VirtualModelConfig `yaml:"virtual-models,omitempty" json:"virtual-models,omitempty"`
+
+	// ClientKeys defines structured scoped client API keys with budgets, rate limits, and pool pinning.
+	ClientKeys []ClientKeyConfig `yaml:"client-keys,omitempty" json:"client-keys,omitempty"`
+
+	// PrometheusMetricsEnabled exposes unauthenticated /metrics if true (management /v8/management/metrics is always available).
+	PrometheusMetricsEnabled bool `yaml:"prometheus-metrics-enabled,omitempty" json:"prometheus-metrics-enabled,omitempty"`
+}
+
+// QuotaPollerConfig configures background quota polling and reset watching.
+type QuotaPollerConfig struct {
+	Enabled             bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	IntervalSeconds     int  `yaml:"interval-seconds,omitempty" json:"interval-seconds,omitempty"`
+	ResetWatchSeconds   int  `yaml:"reset-watch-seconds,omitempty" json:"reset-watch-seconds,omitempty"`
+	WatchdogIntervalSec int  `yaml:"watchdog-interval-seconds,omitempty" json:"watchdog-interval-seconds,omitempty"`
+}
+
+// TelemetryConfig configures persistent usage metrics, burn-rate history, and config snapshots.
+type TelemetryConfig struct {
+	Enabled       *bool  `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	DBPath        string `yaml:"db-path,omitempty" json:"db-path,omitempty"`
+	PostgresDSN   string `yaml:"postgres-dsn,omitempty" json:"postgres-dsn,omitempty"`
+	RetentionDays int    `yaml:"retention-days,omitempty" json:"retention-days,omitempty"`
+}
+
+// VirtualModelConfig defines a logical model backed by multiple providers/targets and context rules.
+type VirtualModelConfig struct {
+	ID       string               `yaml:"id" json:"id"`
+	Strategy string               `yaml:"strategy,omitempty" json:"strategy,omitempty"` // "pace-aware" | "round-robin" | "priority"
+	Targets  []VirtualModelTarget `yaml:"targets,omitempty" json:"targets,omitempty"`
+	Rules    []VirtualModelRule   `yaml:"rules,omitempty" json:"rules,omitempty"`
+}
+
+// VirtualModelTarget describes one upstream target inside a virtual model pool.
+type VirtualModelTarget struct {
+	Model    string `yaml:"model" json:"model"`
+	Provider string `yaml:"provider,omitempty" json:"provider,omitempty"`
+	Weight   int    `yaml:"weight,omitempty" json:"weight,omitempty"`
+}
+
+// VirtualModelRule routes requests matching context predicates to a specific target model.
+type VirtualModelRule struct {
+	Name           string `yaml:"name,omitempty" json:"name,omitempty"`
+	MinInputTokens int    `yaml:"min-input-tokens,omitempty" json:"min-input-tokens,omitempty"`
+	RequireStream  *bool  `yaml:"require-stream,omitempty" json:"require-stream,omitempty"`
+	RequireThink   *bool  `yaml:"require-thinking,omitempty" json:"require-thinking,omitempty"`
+	ClientKeyName  string `yaml:"client-key-name,omitempty" json:"client-key-name,omitempty"`
+	TargetModel    string `yaml:"target-model" json:"target-model"`
+}
+
+// ClientKeyConfig defines a structured scoped client API key.
+type ClientKeyConfig struct {
+	ID                string   `yaml:"id,omitempty" json:"id,omitempty"`
+	Name              string   `yaml:"name" json:"name"`
+	Key               string   `yaml:"key" json:"key"`
+	Disabled          bool     `yaml:"disabled,omitempty" json:"disabled,omitempty"`
+	ExpiresAt         string   `yaml:"expires-at,omitempty" json:"expires-at,omitempty"`
+	AllowedModels     []string `yaml:"allowed-models,omitempty" json:"allowed-models,omitempty"`
+	DeniedModels      []string `yaml:"denied-models,omitempty" json:"denied-models,omitempty"`
+	AllowedProviders  []string `yaml:"allowed-providers,omitempty" json:"allowed-providers,omitempty"`
+	RPMLimit          int      `yaml:"rpm-limit,omitempty" json:"rpm-limit,omitempty"`
+	TPMLimit          int64    `yaml:"tpm-limit,omitempty" json:"tpm-limit,omitempty"`
+	DailyTokenBudget  int64    `yaml:"daily-token-budget,omitempty" json:"daily-token-budget,omitempty"`
+	WeeklyTokenBudget int64    `yaml:"weekly-token-budget,omitempty" json:"weekly-token-budget,omitempty"`
+	RoutingStrategy   string   `yaml:"routing-strategy,omitempty" json:"routing-strategy,omitempty"`
+	FallbackOverride  []string `yaml:"fallback-override,omitempty" json:"fallback-override,omitempty"`
+}
+
+// QuotaReserveSchedule defines a time-of-day quota reserve override rule.
+type QuotaReserveSchedule struct {
+	Name                       string   `yaml:"name,omitempty" json:"name,omitempty"`
+	Days                       []string `yaml:"days,omitempty" json:"days,omitempty"` // mon..sun
+	Start                      string   `yaml:"start,omitempty" json:"start,omitempty"` // HH:MM
+	End                        string   `yaml:"end,omitempty" json:"end,omitempty"`     // HH:MM
+	Timezone                   string   `yaml:"timezone,omitempty" json:"timezone,omitempty"`
+	SessionMinRemainingPercent float64  `yaml:"session-min-remaining-percent" json:"session-min-remaining-percent"`
+	WeeklyMinRemainingPercent  float64  `yaml:"weekly-min-remaining-percent" json:"weekly-min-remaining-percent"`
 }
 
 // FallbackChainsConfig configures automatic secondary model failovers.
@@ -907,6 +996,12 @@ type QuotaReserveConfig struct {
 	// WeeklyMinRemainingPercent is the minimum remaining quota percentage (0-99) to preserve
 	// on long/weekly windows (Claude 7d, Codex secondary, Devin weekly).
 	WeeklyMinRemainingPercent float64 `yaml:"weekly-min-remaining-percent,omitempty" json:"weekly-min-remaining-percent,omitempty"`
+
+	// AutoRelaxBeforeResetMinutes drops reserve floors to 0% during the final N minutes before window reset.
+	AutoRelaxBeforeResetMinutes int `yaml:"auto-relax-before-reset-minutes,omitempty" json:"auto-relax-before-reset-minutes,omitempty"`
+
+	// Schedules configures optional time-of-day reserve floor rules.
+	Schedules []QuotaReserveSchedule `yaml:"schedules,omitempty" json:"schedules,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

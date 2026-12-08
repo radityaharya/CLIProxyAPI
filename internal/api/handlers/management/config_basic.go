@@ -378,25 +378,41 @@ func (h *Handler) GetRoutingQuotaReserve(c *gin.Context) {
 	qr := h.cfg.Routing.QuotaReserve
 	h.mu.Unlock()
 	policy := coreauth.QuotaReservePolicy{
-		Enabled:                    qr.Enabled,
-		SessionMinRemainingPercent: qr.SessionMinRemainingPercent,
-		WeeklyMinRemainingPercent:  qr.WeeklyMinRemainingPercent,
+		Enabled:                     qr.Enabled,
+		SessionMinRemainingPercent:  qr.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:   qr.WeeklyMinRemainingPercent,
+		AutoRelaxBeforeResetMinutes: qr.AutoRelaxBeforeResetMinutes,
+		Schedules:                   qr.Schedules,
 	}.Normalize()
+	schedules := policy.Schedules
+	if schedules == nil {
+		schedules = []config.QuotaReserveSchedule{}
+	}
+	activeRule := ""
+	if sched, okSched := policy.ActiveScheduleAt(time.Now()); okSched {
+		activeRule = sched.Name
+	}
 	c.JSON(http.StatusOK, gin.H{
-		"enabled":                       policy.Enabled,
-		"session-min-remaining-percent": policy.SessionMinRemainingPercent,
-		"weekly-min-remaining-percent":  policy.WeeklyMinRemainingPercent,
+		"enabled":                         policy.Enabled,
+		"session-min-remaining-percent":   policy.SessionMinRemainingPercent,
+		"weekly-min-remaining-percent":    policy.WeeklyMinRemainingPercent,
+		"auto-relax-before-reset-minutes": policy.AutoRelaxBeforeResetMinutes,
+		"schedules":                       schedules,
+		"active-schedule":                 activeRule,
 	})
 }
 
 // PutRoutingQuotaReserve updates the global quota reserve floor settings.
 func (h *Handler) PutRoutingQuotaReserve(c *gin.Context) {
 	var body struct {
-		Enabled            *bool    `json:"enabled"`
-		SessionDash        *float64 `json:"session-min-remaining-percent"`
-		SessionSnake       *float64 `json:"session_min_remaining_percent"`
-		WeeklyDash         *float64 `json:"weekly-min-remaining-percent"`
-		WeeklySnake        *float64 `json:"weekly_min_remaining_percent"`
+		Enabled            *bool                         `json:"enabled"`
+		SessionDash        *float64                      `json:"session-min-remaining-percent"`
+		SessionSnake       *float64                      `json:"session_min_remaining_percent"`
+		WeeklyDash         *float64                      `json:"weekly-min-remaining-percent"`
+		WeeklySnake        *float64                      `json:"weekly_min_remaining_percent"`
+		AutoRelaxDash      *int                          `json:"auto-relax-before-reset-minutes"`
+		AutoRelaxSnake     *int                          `json:"auto_relax_before_reset_minutes"`
+		Schedules          []config.QuotaReserveSchedule `json:"schedules"`
 	}
 	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
@@ -410,7 +426,11 @@ func (h *Handler) PutRoutingQuotaReserve(c *gin.Context) {
 	if weeklyPtr == nil {
 		weeklyPtr = body.WeeklySnake
 	}
-	if body.Enabled == nil && sessionPtr == nil && weeklyPtr == nil {
+	relaxPtr := body.AutoRelaxDash
+	if relaxPtr == nil {
+		relaxPtr = body.AutoRelaxSnake
+	}
+	if body.Enabled == nil && sessionPtr == nil && weeklyPtr == nil && relaxPtr == nil && body.Schedules == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one quota reserve field is required"})
 		return
 	}
@@ -445,10 +465,22 @@ func (h *Handler) PutRoutingQuotaReserve(c *gin.Context) {
 	if weeklyPtr != nil {
 		h.cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent = weeklyVal
 	}
+	if relaxPtr != nil {
+		v := *relaxPtr
+		if v < 0 {
+			v = 0
+		}
+		h.cfg.Routing.QuotaReserve.AutoRelaxBeforeResetMinutes = v
+	}
+	if body.Schedules != nil {
+		h.cfg.Routing.QuotaReserve.Schedules = body.Schedules
+	}
 	policy := coreauth.QuotaReservePolicy{
-		Enabled:                    h.cfg.Routing.QuotaReserve.Enabled,
-		SessionMinRemainingPercent: h.cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
-		WeeklyMinRemainingPercent:  h.cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+		Enabled:                     h.cfg.Routing.QuotaReserve.Enabled,
+		SessionMinRemainingPercent:  h.cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:   h.cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+		AutoRelaxBeforeResetMinutes: h.cfg.Routing.QuotaReserve.AutoRelaxBeforeResetMinutes,
+		Schedules:                   h.cfg.Routing.QuotaReserve.Schedules,
 	}.Normalize()
 	if h.authManager != nil {
 		h.authManager.SetQuotaReservePolicy(policy)
