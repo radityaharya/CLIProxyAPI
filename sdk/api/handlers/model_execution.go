@@ -30,6 +30,9 @@ type modelExecutionOptions struct {
 	Path                    string
 	CallerScope             string
 	AllowSpeechModel        bool
+	FallbackVisited         map[string]struct{}
+	FallbackFrom            string
+	FallbackReason          string
 	homeLocalExecutor       *homeLocalExecution
 }
 

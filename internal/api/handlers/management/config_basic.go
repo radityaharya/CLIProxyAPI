@@ -329,6 +329,8 @@ func normalizeRoutingStrategy(strategy string) (string, bool) {
 		return "weighted-round-robin", true
 	case "fill-first", "fillfirst", "ff":
 		return "fill-first", true
+	case "pace-aware", "paceaware", "pace":
+		return "pace-aware", true
 	default:
 		return "", false
 	}

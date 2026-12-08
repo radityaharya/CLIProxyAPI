@@ -2561,6 +2561,18 @@ func (s *Service) probeAntigravityModelCapabilityHints(ctx context.Context, auth
 			HTTPClient: s.antigravitySharedProbeClient(ctx, cfg, auth),
 			BaseURLs:   v1internalURLs, ProxyURL: proxyURL, AccessToken: accessToken, ProjectID: project, UserAgent: userAgent,
 		})
+		if v1internalStatus == sdkauth.AntigravityProbeStatusSuccess && len(v1internalHints.ModelQuotas) > 0 && s != nil && s.coreManager != nil && auth != nil {
+			entries := make(map[string]coreauth.AntigravityQuotaEntry, len(v1internalHints.ModelQuotas))
+			for modelID, q := range v1internalHints.ModelQuotas {
+				entries[modelID] = coreauth.AntigravityQuotaEntry{
+					RemainingFraction: q.RemainingFraction,
+					ResetTime:         q.ResetTime,
+				}
+			}
+			if quotaHeaders := coreauth.BuildAntigravityQuotaHeaders(entries); len(quotaHeaders) > 0 {
+				s.coreManager.ObserveQuotaSignals(ctx, auth.ID, "antigravity", quotaHeaders, antigravityNowFunc())
+			}
+		}
 	}
 	explicit := aicodeMode == internalconfig.AntigravityAICodeEndpointModeV1Alpha
 	if !explicit {

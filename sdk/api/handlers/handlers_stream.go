@@ -118,6 +118,11 @@ func (h *BaseAPIHandler) ResolveExecutionPoolTarget(ctx context.Context, handler
 	delete(reqMeta, coreexecutor.SelectedAuthCallbackMetadataKey)
 	delete(reqMeta, coreexecutor.FinalizedResponseFormatCallbackMetadataKey)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
+	if execOptions.FallbackFrom != "" {
+		reqMeta[coreexecutor.RequestedModelMetadataKey] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_from"] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_reason"] = execOptions.FallbackReason
+	}
 	addModelExecutionSourceMetadata(reqMeta, false)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
 	setServiceTierMetadata(reqMeta, rawJSON)
@@ -501,6 +506,11 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	}
 	addCallerScopeMetadata(reqMeta, execOptions.CallerScope)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
+	if execOptions.FallbackFrom != "" {
+		reqMeta[coreexecutor.RequestedModelMetadataKey] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_from"] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_reason"] = execOptions.FallbackReason
+	}
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
 	setReasoningEffortMetadata(reqMeta, entryProtocol, normalizedModel, rawJSON)
@@ -578,6 +588,17 @@ func (h *BaseAPIHandler) executeStreamWithAuthManagerFormats(ctx context.Context
 	})
 	streamResult, err := h.AuthManager.ExecuteStream(ctx, providers, req, opts)
 	if err != nil {
+		if targets, reason := h.fallbackTargetsForModel(normalizedModel, providers, err, execOptions.FallbackVisited); len(targets) > 0 {
+			for _, target := range targets {
+				nextOpts := nextFallbackExecOptions(execOptions, normalizedModel, reason)
+				fbData, fbHeaders, fbErrChan := h.executeStreamWithAuthManagerFormats(ctx, entryProtocol, exitProtocol, target, rawJSON, alt, allowImageModel, nextOpts)
+				if fbData != nil {
+					fbHeaders = applyFallbackResponseHeaders(fbHeaders, nextOpts.FallbackFrom, target)
+					emitFallbackTriggeredAlert(nextOpts.FallbackFrom, target, reason)
+					return fbData, fbHeaders, fbErrChan
+				}
+			}
+		}
 		err = enrichAuthSelectionError(err, providers, normalizedModel)
 		errMsg := executionErrorMessage(err)
 		lifecycle.completeError(ctx, errMsg)

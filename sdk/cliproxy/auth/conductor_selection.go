@@ -3377,7 +3377,10 @@ func (m *Manager) pickNextMixedLegacy(ctx context.Context, providers []string, m
 	return authCopy, executor, providerKey, nil
 }
 
-func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (*Auth, ProviderExecutor, string, error) {
+func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}) (picked *Auth, exec ProviderExecutor, pickedProvider string, err error) {
+	defer func() {
+		m.recordMixedPickOutcome(providers, model, opts, tried, picked, pickedProvider, err)
+	}()
 	opts.EnsureMetadata()
 	clearSchedulerSelectionID(opts.Metadata)
 	if m.HomeEnabled() {
@@ -3468,6 +3471,145 @@ func (m *Manager) pickNextMixed(ctx context.Context, providers []string, model s
 		m.mu.Unlock()
 	}
 	return authCopy, executor, providerKey, nil
+}
+
+// HasQuotaReserveBlockForModel reports whether at least one candidate credential for
+// providers/model is currently blocked by an active quota reserve floor.
+func (m *Manager) HasQuotaReserveBlockForModel(providers []string, model string) bool {
+	if m == nil || len(providers) == 0 {
+		return false
+	}
+	providerSet := make(map[string]struct{}, len(providers))
+	for _, p := range providers {
+		if norm := canonicalSchedulingProvider(p); norm != "" {
+			providerSet[norm] = struct{}{}
+		}
+	}
+	now := time.Now()
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	for _, auth := range m.auths {
+		if auth == nil || auth.Disabled || auth.Status == StatusDisabled {
+			continue
+		}
+		if _, ok := providerSet[canonicalSchedulingProvider(executorKeyFromAuth(auth))]; !ok {
+			continue
+		}
+		if EvaluateQuotaReserve(auth, model, now).Blocked {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Manager) recordMixedPickOutcome(providers []string, model string, opts cliproxyexecutor.Options, tried map[string]struct{}, picked *Auth, pickedProvider string, err error) {
+	if m == nil {
+		return
+	}
+	now := time.Now().UTC()
+	providerSet := make(map[string]struct{}, len(providers))
+	for _, p := range providers {
+		if norm := canonicalSchedulingProvider(p); norm != "" {
+			providerSet[norm] = struct{}{}
+		}
+	}
+	m.mu.RLock()
+	selector := m.selector
+	candidates := make([]*Auth, 0, len(m.auths))
+	for _, a := range m.auths {
+		if a == nil {
+			continue
+		}
+		if _, ok := providerSet[canonicalSchedulingProvider(executorKeyFromAuth(a))]; !ok {
+			continue
+		}
+		candidates = append(candidates, a.Clone())
+	}
+	m.mu.RUnlock()
+
+	requestedModel := model
+	if opts.Metadata != nil {
+		if orig, ok := opts.Metadata[cliproxyexecutor.RequestedModelMetadataKey].(string); ok && strings.TrimSpace(orig) != "" {
+			requestedModel = orig
+		}
+	}
+
+	candDecisions := BuildCandidateDecisions(candidates, picked, model, tried, now)
+	rec := RoutingDecisionRecord{
+		Timestamp:      now,
+		RequestedModel: requestedModel,
+		EffectiveModel: model,
+		Provider:       pickedProvider,
+		Strategy:       DescribeSelectorStrategy(selector),
+		Candidates:     candDecisions,
+	}
+	if opts.Metadata != nil {
+		if fbFrom, ok := opts.Metadata["cpa_fallback_from"].(string); ok && strings.TrimSpace(fbFrom) != "" {
+			rec.FallbackFrom = fbFrom
+			if fbReason, okR := opts.Metadata["cpa_fallback_reason"].(string); okR {
+				rec.FallbackReason = fbReason
+			}
+		}
+	}
+
+	if err == nil && picked != nil {
+		rec.SelectedAuthID = picked.ID
+		label := strings.TrimSpace(picked.Label)
+		if label == "" {
+			label = picked.ID
+		}
+		rec.SelectedLabel = label
+		if snap := ComputeAuthPaceScore(picked, model, now); snap.HasSignal {
+			s := snap.Score
+			rec.PaceScore = &s
+		}
+		if rec.FallbackFrom != "" {
+			rec.Outcome = "fallback_routed"
+		} else {
+			rec.Outcome = "routed"
+		}
+	} else {
+		if err != nil {
+			rec.Error = err.Error()
+		}
+		hasReserve := false
+		hasCooldown := false
+		for _, c := range candDecisions {
+			if c.Reason == "quota_reserve" {
+				hasReserve = true
+			} else if c.Reason == "cooldown" {
+				hasCooldown = true
+			}
+		}
+		switch {
+		case hasReserve:
+			rec.Outcome = "quota_reserve"
+		case hasCooldown || isAuthUnavailableError(err):
+			rec.Outcome = "cooldown"
+		case isAuthNotFoundError(err):
+			rec.Outcome = "no_auth"
+		default:
+			rec.Outcome = "error"
+		}
+		if len(candidates) > 0 && (hasReserve || hasCooldown || isAuthUnavailableError(err)) {
+			DefaultAlertDispatcher().Emit(AlertPayload{
+				Event:    AlertEventPoolExhausted,
+				Severity: "error",
+				Title:    fmt.Sprintf("Model pool exhausted: %s", model),
+				Message:  fmt.Sprintf("0 of %d credentials available for %s (outcome: %s).", len(candidates), model, rec.Outcome),
+				Target:   model,
+				Details: map[string]any{
+					"model":            model,
+					"candidate_count":  len(candidates),
+					"outcome":          rec.Outcome,
+					"quota_reserve":    hasReserve,
+					"cooldown_blocked": hasCooldown,
+				},
+			})
+		}
+	}
+
+	m.RecordRoutingDecision(rec)
 }
 
 func isAuthNotFoundError(err error) bool {

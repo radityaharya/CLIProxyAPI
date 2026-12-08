@@ -274,6 +274,8 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 			WeeklyMinRemainingPercent:  next.Routing.QuotaReserve.WeeklyMinRemainingPercent,
 		})
 	}
+	coreauth.SetGlobalFallbackChainsPolicy(next.Routing.FallbackChains)
+	coreauth.DefaultAlertDispatcher().Configure(next.Routing.Alerts)
 	if prevSecretHash != next.RemoteManagement.SecretKey {
 		h.authCache.invalidate()
 	}

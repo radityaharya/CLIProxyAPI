@@ -24,6 +24,15 @@ func ProviderSupportsQuotaObservation(provider string) bool {
 	}
 }
 
+// ProviderSupportsProbeQuotaObservation reports whether provider supports active quota
+// probe observation (including Antigravity fetchAvailableModels quotaInfo).
+func ProviderSupportsProbeQuotaObservation(provider string) bool {
+	if ProviderSupportsQuotaObservation(provider) {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(provider), "antigravity")
+}
+
 // ObserveResponseHeadersForProvider replaces the passive quota snapshot with the
 // signals carried by the current upstream response.
 //
@@ -40,7 +49,30 @@ func (q *QuotaState) ObserveResponseHeadersForProvider(provider string, headers 
 		return false
 	}
 	if !ProviderSupportsQuotaObservation(provider) {
+		if strings.EqualFold(strings.TrimSpace(provider), "antigravity") {
+			// Preserve probe-observed Antigravity quota snapshots across passive inference responses.
+			return false
+		}
 		return q.ClearObservationSignals()
+	}
+	next := collectQuotaSignals(provider, headers)
+	if len(next) == 0 {
+		return false
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
+	q.Signals = next
+	q.ObservedAt = observedAt
+	return true
+}
+
+// ObserveProbeHeadersForProvider replaces the quota snapshot using headers synthesized
+// from an active usage/quota probe (Claude /api/oauth/usage, Codex /wham/usage,
+// Antigravity fetchAvailableModels, etc.).
+func (q *QuotaState) ObserveProbeHeadersForProvider(provider string, headers http.Header, observedAt time.Time) bool {
+	if q == nil || !ProviderSupportsProbeQuotaObservation(provider) {
+		return false
 	}
 	next := collectQuotaSignals(provider, headers)
 	if len(next) == 0 {
@@ -209,6 +241,9 @@ func isQuotaSignalHeaderForProvider(provider, name string) bool {
 		// observation. The rule is kept so a future Codex rollout is captured
 		// without another change, but it is expected to be inert today.
 		return provider == "codex"
+	}
+	if strings.HasPrefix(name, "x-antigravity-quota-") {
+		return provider == "antigravity"
 	}
 	if !strings.HasPrefix(name, "x-codex-") {
 		return false

@@ -136,6 +136,19 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PUT("/routing/quota-reserve", s.mgmt.PutRoutingQuotaReserve)
 		mgmt.PATCH("/routing/quota-reserve", s.mgmt.PutRoutingQuotaReserve)
 
+		mgmt.GET("/routing/decisions", s.mgmt.GetRoutingDecisions)
+		mgmt.DELETE("/routing/decisions", s.mgmt.ClearRoutingDecisions)
+
+		mgmt.GET("/routing/fallback-chains", s.mgmt.GetRoutingFallbackChains)
+		mgmt.PUT("/routing/fallback-chains", s.mgmt.PutRoutingFallbackChains)
+		mgmt.PATCH("/routing/fallback-chains", s.mgmt.PutRoutingFallbackChains)
+
+		mgmt.GET("/alerts", s.mgmt.GetAlertsConfig)
+		mgmt.PUT("/alerts", s.mgmt.PutAlertsConfig)
+		mgmt.PATCH("/alerts", s.mgmt.PutAlertsConfig)
+		mgmt.POST("/alerts/test", s.mgmt.PostAlertsTest)
+		mgmt.GET("/alerts/history", s.mgmt.GetAlertsHistory)
+
 		mgmt.GET("/claude-api-key", s.mgmt.GetClaudeKeys)
 		mgmt.PUT("/claude-api-key", s.mgmt.PutClaudeKeys)
 		mgmt.PATCH("/claude-api-key", s.mgmt.PatchClaudeKey)

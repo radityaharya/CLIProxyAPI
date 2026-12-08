@@ -813,7 +813,7 @@ type QuotaExceeded struct {
 // RoutingConfig configures how credentials are selected for requests.
 type RoutingConfig struct {
 	// Strategy selects the credential selection strategy.
-	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first".
+	// Supported values: "round-robin" (default), "weighted-round-robin", "fill-first", "pace-aware".
 	Strategy string `yaml:"strategy,omitempty" json:"strategy,omitempty"`
 
 	// SessionAffinity enables universal session-sticky routing for all clients.
@@ -859,6 +859,40 @@ type RoutingConfig struct {
 	// QuotaReserve configures minimum remaining quota floors so credentials stop receiving
 	// routed traffic before completely draining a quota window.
 	QuotaReserve QuotaReserveConfig `yaml:"quota-reserve,omitempty" json:"quota-reserve,omitempty"`
+
+	// FallbackChains configures automatic model fallback targets when all credentials
+	// for the requested model hit quota reserve floors or cooldowns.
+	FallbackChains FallbackChainsConfig `yaml:"fallback-chains,omitempty" json:"fallback-chains,omitempty"`
+
+	// Alerts configures debounced webhook/push notifications for routing and credential events.
+	Alerts AlertsConfig `yaml:"alerts,omitempty" json:"alerts,omitempty"`
+}
+
+// FallbackChainsConfig configures automatic secondary model failovers.
+type FallbackChainsConfig struct {
+	Enabled       bool                `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	OnReserveOnly bool                `yaml:"on-reserve-only,omitempty" json:"on-reserve-only,omitempty"`
+	Chains        map[string][]string `yaml:"chains,omitempty" json:"chains,omitempty"`
+}
+
+// AlertsConfig configures operational webhook/push notifications.
+type AlertsConfig struct {
+	Enabled         bool           `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+	CooldownSeconds int            `yaml:"cooldown-seconds,omitempty" json:"cooldown-seconds,omitempty"`
+	Events          []string       `yaml:"events,omitempty" json:"events,omitempty"`
+	Webhooks        []AlertWebhook `yaml:"webhooks,omitempty" json:"webhooks,omitempty"`
+}
+
+// AlertWebhook describes a single notification destination.
+type AlertWebhook struct {
+	Name    string            `yaml:"name,omitempty" json:"name,omitempty"`
+	Type    string            `yaml:"type,omitempty" json:"type,omitempty"`
+	URL     string            `yaml:"url,omitempty" json:"url,omitempty"`
+	Token   string            `yaml:"token,omitempty" json:"token,omitempty"`
+	ChatID  string            `yaml:"chat-id,omitempty" json:"chat-id,omitempty"`
+	Topic   string            `yaml:"topic,omitempty" json:"topic,omitempty"`
+	Headers map[string]string `yaml:"headers,omitempty" json:"headers,omitempty"`
+	Enabled bool              `yaml:"enabled,omitempty" json:"enabled,omitempty"`
 }
 
 // QuotaReserveConfig configures global minimum remaining quota floors.

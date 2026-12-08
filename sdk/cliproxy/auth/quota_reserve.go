@@ -379,9 +379,136 @@ func EvaluateQuotaReserveWithPolicy(auth *Auth, model string, now time.Time, pol
 			resetAt := parseRFC3339Signal(signals["weekly_quota_reset_at"])
 			consider("weekly", rem, weeklyMin, resetAt)
 		}
+
+	case "antigravity":
+		if rem, resetAt, label, ok := findAntigravityQuotaSignal(signals, model); ok {
+			consider(label, rem, sessionMin, resetAt)
+		}
 	}
 
 	return best
+}
+
+// AntigravityQuotaEntry represents a single model's quota fraction and reset timestamp
+// observed from Antigravity's fetchAvailableModels response.
+type AntigravityQuotaEntry struct {
+	RemainingFraction float64
+	ResetTime         string
+}
+
+// BuildAntigravityQuotaHeaders encodes per-model Antigravity quota entries into canonical
+// X-Antigravity-Quota-* headers suitable for Manager.ObserveQuotaSignals.
+func BuildAntigravityQuotaHeaders(entries map[string]AntigravityQuotaEntry) http.Header {
+	if len(entries) == 0 {
+		return nil
+	}
+	out := make(http.Header)
+	for rawModel, entry := range entries {
+		norm := sanitizeAntigravityQuotaHeaderModel(rawModel)
+		if norm == "" || math.IsNaN(entry.RemainingFraction) || math.IsInf(entry.RemainingFraction, 0) {
+			continue
+		}
+		pct := entry.RemainingFraction
+		if pct <= 1.0 && pct >= 0 {
+			pct = pct * 100.0
+		}
+		if pct < 0 {
+			pct = 0
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		out.Set("X-Antigravity-Quota-"+norm+"-Remaining", strconv.FormatFloat(math.Round(pct*10)/10, 'f', -1, 64))
+		if resetAt := parseRFC3339Signal(entry.ResetTime); !resetAt.IsZero() {
+			out.Set("X-Antigravity-Quota-"+norm+"-Reset", strconv.FormatInt(resetAt.Unix(), 10))
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func sanitizeAntigravityQuotaHeaderModel(model string) string {
+	trimmed := strings.ToLower(strings.TrimSpace(model))
+	if trimmed == "" {
+		return ""
+	}
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	for _, r := range trimmed {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func findAntigravityQuotaSignal(signals map[string]string, model string) (remainingPct float64, resetAt time.Time, label string, ok bool) {
+	const prefix = "x-antigravity-quota-"
+	const remSuffix = "-remaining"
+	const resetSuffix = "-reset"
+
+	type entry struct {
+		modelKey  string
+		remaining float64
+		resetAt   time.Time
+	}
+	var entries []entry
+	for k, v := range signals {
+		if !strings.HasPrefix(k, prefix) || !strings.HasSuffix(k, remSuffix) {
+			continue
+		}
+		rem, okNum := parsePercentSignal(v)
+		if !okNum {
+			continue
+		}
+		modelKey := strings.TrimSuffix(strings.TrimPrefix(k, prefix), remSuffix)
+		if modelKey == "" {
+			continue
+		}
+		rAt := parseUnixTimeSignal(signals[prefix+modelKey+resetSuffix])
+		if rAt.IsZero() {
+			rAt = parseRFC3339Signal(signals[prefix+modelKey+resetSuffix])
+		}
+		entries = append(entries, entry{modelKey: modelKey, remaining: rem, resetAt: rAt})
+	}
+	if len(entries) == 0 {
+		return 0, time.Time{}, "", false
+	}
+
+	normModel := sanitizeAntigravityQuotaHeaderModel(model)
+	if normModel != "" {
+		// 1. Exact model match
+		for _, e := range entries {
+			if e.modelKey == normModel {
+				return e.remaining, e.resetAt, "ag:" + e.modelKey, true
+			}
+		}
+		// 2. Family prefix match (e.g. gemini-4-hydrogen-xhigh <-> gemini-4-hydrogen)
+		var matched *entry
+		for i := range entries {
+			e := &entries[i]
+			if strings.HasPrefix(normModel, e.modelKey) || strings.HasPrefix(e.modelKey, normModel) {
+				if matched == nil || e.remaining < matched.remaining {
+					matched = e
+				}
+			}
+		}
+		if matched != nil {
+			return matched.remaining, matched.resetAt, "ag:" + matched.modelKey, true
+		}
+		return 0, time.Time{}, "", false
+	}
+
+	// Summary view (model == ""): pick the lowest remaining model so reserve status surfaces clearly.
+	lowest := entries[0]
+	for _, e := range entries[1:] {
+		if e.remaining < lowest.remaining || (e.remaining == lowest.remaining && e.modelKey < lowest.modelKey) {
+			lowest = e
+		}
+	}
+	return lowest.remaining, lowest.resetAt, "ag:" + lowest.modelKey, true
 }
 
 func parseFloatSignal(raw string) (float64, bool) {
@@ -433,12 +560,12 @@ func parseCodexResetSignal(signals map[string]string, prefix string, observedAt 
 	return time.Time{}
 }
 
-// ParseUsageProbeQuotaSignals translates Claude /api/oauth/usage or Codex /backend-api/wham/usage
-// responses fetched through Management APICall into standard quota signal headers so manual/dashboard
-// quota refreshes also keep the proxy's reserve state current.
+// ParseUsageProbeQuotaSignals translates Claude /api/oauth/usage, Codex /backend-api/wham/usage,
+// or Antigravity fetchAvailableModels responses fetched through Management APICall into standard
+// quota signal headers so manual/dashboard quota refreshes also keep the proxy's reserve state current.
 func ParseUsageProbeQuotaSignals(provider string, requestURL string, body []byte, respHeaders http.Header) http.Header {
 	provider = strings.ToLower(strings.TrimSpace(provider))
-	if !ProviderSupportsQuotaObservation(provider) {
+	if !ProviderSupportsProbeQuotaObservation(provider) {
 		return nil
 	}
 	parsedURL, err := url.Parse(strings.TrimSpace(requestURL))
@@ -531,6 +658,35 @@ func ParseUsageProbeQuotaSignals(provider string, requestURL string, body []byte
 		}
 		setWindow("X-Codex-Primary-", payload.RateLimit.PrimaryWindow)
 		setWindow("X-Codex-Secondary-", payload.RateLimit.SecondaryWindow)
+
+	case "antigravity":
+		if !strings.Contains(path, "fetchavailablemodels") {
+			return nil
+		}
+		var payload struct {
+			Models map[string]struct {
+				QuotaInfo *struct {
+					RemainingFraction *float64 `json:"remainingFraction"`
+					ResetTime         string   `json:"resetTime"`
+				} `json:"quotaInfo"`
+			} `json:"models"`
+		}
+		if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil || len(payload.Models) == 0 {
+			return nil
+		}
+		entries := make(map[string]AntigravityQuotaEntry)
+		for modelID, info := range payload.Models {
+			if info.QuotaInfo == nil || info.QuotaInfo.RemainingFraction == nil {
+				continue
+			}
+			entries[modelID] = AntigravityQuotaEntry{
+				RemainingFraction: *info.QuotaInfo.RemainingFraction,
+				ResetTime:         info.QuotaInfo.ResetTime,
+			}
+		}
+		if built := BuildAntigravityQuotaHeaders(entries); len(built) > 0 {
+			out = built
+		}
 	}
 
 	if len(out) == 0 && len(respHeaders) > 0 {

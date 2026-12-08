@@ -839,7 +839,11 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if auth.QuotaReserveBypass() {
 		entry[coreauth.MetadataKeyQuotaReserveOverride] = true
 	}
-	entry["quota_reserve"] = coreauth.QuotaReserveStateForAuth(auth, time.Now().UTC())
+	nowUTC := time.Now().UTC()
+	entry["quota_reserve"] = coreauth.QuotaReserveStateForAuth(auth, nowUTC)
+	if pace := coreauth.ComputeAuthPaceScore(auth, "", nowUTC); pace.HasSignal {
+		entry["pace"] = pace
+	}
 	if quota.v8 {
 		// OAuth login entry the credential was signed in through; multi-entry plugins store it
 		// next to the provider, and the deprecated v0 route keeps its frozen response shape.

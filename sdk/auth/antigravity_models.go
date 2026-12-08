@@ -123,10 +123,18 @@ type AntigravityCatalogModel struct {
 	ThinkingLevels   []string
 }
 
+// AntigravityModelQuota holds the observed remaining quota fraction and reset timestamp
+// for a single Antigravity model from fetchAvailableModels.
+type AntigravityModelQuota struct {
+	RemainingFraction float64
+	ResetTime         string
+}
+
 // AntigravityModelCapabilityHints holds normalized per-account model IDs and web-search capability IDs.
 type AntigravityModelCapabilityHints struct {
 	WebSearchModelIDs   map[string]struct{}
 	CatalogModels       map[string]AntigravityCatalogModel
+	ModelQuotas         map[string]AntigravityModelQuota
 	UnavailableModelIDs map[string]struct{}
 	// Nil means unknown; an empty non-nil set is an authoritative empty catalog.
 	ModelIDs map[string]struct{}
@@ -192,6 +200,7 @@ func (h AntigravityModelCapabilityHints) Clone() AntigravityModelCapabilityHints
 	}
 	return AntigravityModelCapabilityHints{
 		CatalogModels:               catalog,
+		ModelQuotas:                 maps.Clone(h.ModelQuotas),
 		UnavailableModelIDs:         maps.Clone(h.UnavailableModelIDs),
 		WebSearchModelIDs:           maps.Clone(h.WebSearchModelIDs),
 		ModelIDs:                    maps.Clone(h.ModelIDs),
@@ -497,6 +506,7 @@ func ParseAntigravityModelCapabilityHints(body []byte) (AntigravityModelCapabili
 	modelsResult := top.Get("models")
 	var modelIDs map[string]struct{}
 	var catalog map[string]AntigravityCatalogModel
+	var modelQuotas map[string]AntigravityModelQuota
 	var disabledModels map[string]struct{}
 	var modelEnums map[string]string
 	var thinkingGroups map[string]map[string]int
@@ -566,6 +576,24 @@ func ParseAntigravityModelCapabilityHints(body []byte) (AntigravityModelCapabili
 						}
 						modelThinkingLevels[normalized] = level
 					}
+					if quotaInfo := entry.Get("quotaInfo"); quotaInfo.IsObject() {
+						rem := quotaInfo.Get("remainingFraction")
+						if rem.Type == ojson.Number {
+							if frac, errFrac := strconv.ParseFloat(rem.Raw, 64); errFrac == nil && !math.IsNaN(frac) && !math.IsInf(frac, 0) {
+								if modelQuotas == nil {
+									modelQuotas = make(map[string]AntigravityModelQuota)
+								}
+								resetStr := ""
+								if rt := quotaInfo.Get("resetTime"); rt.Type == ojson.String {
+									resetStr = strings.Clone(strings.TrimSpace(rt.Str))
+								}
+								modelQuotas[normalized] = AntigravityModelQuota{
+									RemainingFraction: frac,
+									ResetTime:         resetStr,
+								}
+							}
+						}
+					}
 				}
 			}
 			if id == "" || len(id) > antigravityMaxModelIDBytes {
@@ -591,6 +619,7 @@ func ParseAntigravityModelCapabilityHints(body []byte) (AntigravityModelCapabili
 
 	return AntigravityModelCapabilityHints{
 		CatalogModels:               catalog,
+		ModelQuotas:                 modelQuotas,
 		UnavailableModelIDs:         disabledModels,
 		WebSearchModelIDs:           webSearchModels,
 		ModelIDs:                    modelIDs,

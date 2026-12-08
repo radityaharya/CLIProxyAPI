@@ -190,6 +190,8 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	}.Normalize()
 	prevReservePolicy := GlobalQuotaReservePolicy()
 	SetGlobalQuotaReservePolicy(nextReservePolicy)
+	SetGlobalFallbackChainsPolicy(cfg.Routing.FallbackChains)
+	DefaultAlertDispatcher().Configure(cfg.Routing.Alerts)
 	if prevReservePolicy != nextReservePolicy && m.scheduler != nil {
 		m.scheduler.reevaluateAll(time.Now())
 	}
@@ -229,6 +231,7 @@ func (m *Manager) ObserveQuotaSignals(ctx context.Context, authID, provider stri
 		observedAt = time.Now()
 	}
 	var authSnapshot *Auth
+	var newlyReserved QuotaReserveBlock
 	changed := false
 	m.mu.Lock()
 	if auth, ok := m.auths[authID]; ok && auth != nil {
@@ -236,16 +239,24 @@ func (m *Manager) ObserveQuotaSignals(ctx context.Context, authID, provider stri
 		if targetProvider == "" {
 			targetProvider = auth.Provider
 		}
-		if auth.Quota.ObserveResponseHeadersForProvider(targetProvider, headers, observedAt) {
+		reserveBefore := EvaluateQuotaReserve(auth, "", observedAt)
+		if auth.Quota.ObserveProbeHeadersForProvider(targetProvider, headers, observedAt) {
 			auth.Generation++
 			auth.UpdatedAt = observedAt
 			authSnapshot = auth.Clone()
 			changed = true
+			reserveAfter := EvaluateQuotaReserve(auth, "", observedAt)
+			if !reserveBefore.Blocked && reserveAfter.Blocked {
+				newlyReserved = reserveAfter
+			}
 		}
 	}
 	m.mu.Unlock()
 	if changed && m.scheduler != nil && authSnapshot != nil {
 		m.scheduler.upsertAuthResult(authSnapshot, nil, true)
+	}
+	if newlyReserved.Blocked && authSnapshot != nil {
+		emitQuotaReserveAlert(authSnapshot, newlyReserved)
 	}
 	return changed
 }
@@ -2292,6 +2303,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	releaseMutation := m.lockAuthMutation(result.AuthID)
 	defer releaseMutation()
 	m.mu.Lock()
+	var newlyReservedBlock QuotaReserveBlock
 	if auth, ok := m.auths[result.AuthID]; ok && auth != nil {
 		if isStaleExecutionResult(result, auth) {
 			staleEpoch := result.RegistrationEpoch > 0 && result.RegistrationEpoch < auth.RegistrationEpoch
@@ -3112,6 +3124,9 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 			if reserveBefore.Blocked != reserveAfter.Blocked || !reserveBefore.ResetAt.Equal(reserveAfter.ResetAt) {
 				quotaReserveChanged = true
 			}
+			if !reserveBefore.Blocked && reserveAfter.Blocked {
+				newlyReservedBlock = reserveAfter
+			}
 		}
 
 		_ = m.persistLocked(ctx, auth)
@@ -3133,6 +3148,27 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 			}
 		}
 		m.scheduler.upsertAuthResult(authSnapshot, targetModels, credentialScopedResult)
+	}
+	if authSnapshot != nil && newlyReservedBlock.Blocked {
+		emitQuotaReserveAlert(authSnapshot, newlyReservedBlock)
+	}
+	if authSnapshot != nil && (scheduleUnauthorizedRefresh || terminalAntigravityGrant || hasUnauthorizedAuthFailure(authSnapshot)) {
+		label := strings.TrimSpace(authSnapshot.Label)
+		if label == "" {
+			label = authSnapshot.ID
+		}
+		DefaultAlertDispatcher().Emit(AlertPayload{
+			Event:    AlertEventAuthError,
+			Severity: "error",
+			Title:    fmt.Sprintf("Credential auth error: %s", label),
+			Message:  fmt.Sprintf("Provider %s credential %s requires re-authentication (%s).", authSnapshot.Provider, label, strings.TrimSpace(authSnapshot.StatusMessage)),
+			Target:   authSnapshot.ID,
+			Details: map[string]any{
+				"auth_id":  authSnapshot.ID,
+				"provider": authSnapshot.Provider,
+				"status":   authSnapshot.StatusMessage,
+			},
+		})
 	}
 	if authSnapshot != nil && cooldownStateChanged {
 		m.persistCooldownStates(context.Background())

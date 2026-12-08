@@ -84,6 +84,11 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	}
 	addCallerScopeMetadata(reqMeta, execOptions.CallerScope)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
+	if execOptions.FallbackFrom != "" {
+		reqMeta[coreexecutor.RequestedModelMetadataKey] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_from"] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_reason"] = execOptions.FallbackReason
+	}
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
 	setReasoningEffortMetadata(reqMeta, entryProtocol, normalizedModel, rawJSON)
@@ -141,6 +146,17 @@ func (h *BaseAPIHandler) executeWithAuthManagerFormats(ctx context.Context, entr
 	ctx = coreauth.WithFreshRequestContinuitySession(enrichContextWithSessionHierarchy(ctx, opts.Headers, req.Payload, opts.Metadata))
 	resp, err := h.AuthManager.Execute(ctx, providers, req, opts)
 	if err != nil {
+		if targets, reason := h.fallbackTargetsForModel(normalizedModel, providers, err, execOptions.FallbackVisited); len(targets) > 0 {
+			for _, target := range targets {
+				nextOpts := nextFallbackExecOptions(execOptions, normalizedModel, reason)
+				fbBody, fbHeaders, fbErr := h.executeWithAuthManagerFormats(ctx, entryProtocol, exitProtocol, target, rawJSON, alt, allowImageModel, nextOpts)
+				if fbErr == nil {
+					fbHeaders = applyFallbackResponseHeaders(fbHeaders, nextOpts.FallbackFrom, target)
+					emitFallbackTriggeredAlert(nextOpts.FallbackFrom, target, reason)
+					return fbBody, fbHeaders, nil
+				}
+			}
+		}
 		err = enrichAuthSelectionError(err, providers, normalizedModel)
 		errMsg := executionErrorMessage(err)
 		lifecycle.completeError(ctx, errMsg)
@@ -182,6 +198,11 @@ func (h *BaseAPIHandler) executeCountWithAuthManager(ctx context.Context, handle
 	}
 	addCallerScopeMetadata(reqMeta, execOptions.CallerScope)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
+	if execOptions.FallbackFrom != "" {
+		reqMeta[coreexecutor.RequestedModelMetadataKey] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_from"] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_reason"] = execOptions.FallbackReason
+	}
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
 	setReasoningEffortMetadata(reqMeta, handlerType, normalizedModel, rawJSON)
@@ -376,6 +397,11 @@ func (h *BaseAPIHandler) preparePluginExecutorRequest(ctx context.Context, entry
 	}
 	addCallerScopeMetadata(reqMeta, execOptions.CallerScope)
 	reqMeta[coreexecutor.RequestedModelMetadataKey] = originalRequestedModel
+	if execOptions.FallbackFrom != "" {
+		reqMeta[coreexecutor.RequestedModelMetadataKey] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_from"] = execOptions.FallbackFrom
+		reqMeta["cpa_fallback_reason"] = execOptions.FallbackReason
+	}
 	addAuthSelectionModelMetadata(reqMeta, execOptions.AuthSelectionModel)
 	addModelExecutionSourceMetadata(reqMeta, execOptions.InternalSource)
 	setReasoningEffortMetadata(reqMeta, entryProtocol, originalRequestedModel, rawJSON)
