@@ -28,11 +28,11 @@ var (
 )
 
 const (
-	defaultDBPath        = "data/telemetry.db"
-	maxRecentRequests    = 500
+	defaultDBPath         = "data/telemetry.db"
+	maxRecentRequests     = 500
 	maxQuotaSamplesPerKey = 96
-	maxConfigRevisions   = 20
-	maxTTFTReservoir     = 200
+	maxConfigRevisions    = 20
+	maxTTFTReservoir      = 200
 )
 
 // ModelPrice holds USD per 1M tokens for API-equivalent ROI estimation.
@@ -110,16 +110,16 @@ type QuotaSample struct {
 
 // BurnRateForecast describes computed EWMA burn velocity and runway for one credential window.
 type BurnRateForecast struct {
-	AuthID               string        `json:"auth_id"`
-	Window               string        `json:"window"`
-	CurrentRemainingPct  float64       `json:"current_remaining_percent"`
-	FloorPercent         float64       `json:"floor_percent"`
-	VelocityPctPerHour   float64       `json:"velocity_pct_per_hour"`
-	ETAToReserveSeconds  *int64        `json:"eta_to_reserve_seconds,omitempty"`
-	ETAToZeroSeconds     *int64        `json:"eta_to_zero_seconds,omitempty"`
-	ResetAt              *time.Time    `json:"reset_at,omitempty"`
-	SurvivesToReset      bool          `json:"survives_to_reset"`
-	Samples              []QuotaSample `json:"samples,omitempty"`
+	AuthID              string        `json:"auth_id"`
+	Window              string        `json:"window"`
+	CurrentRemainingPct float64       `json:"current_remaining_percent"`
+	FloorPercent        float64       `json:"floor_percent"`
+	VelocityPctPerHour  float64       `json:"velocity_pct_per_hour"`
+	ETAToReserveSeconds *int64        `json:"eta_to_reserve_seconds,omitempty"`
+	ETAToZeroSeconds    *int64        `json:"eta_to_zero_seconds,omitempty"`
+	ResetAt             *time.Time    `json:"reset_at,omitempty"`
+	SurvivesToReset     bool          `json:"survives_to_reset"`
+	Samples             []QuotaSample `json:"samples,omitempty"`
 }
 
 // ConfigRevision represents one saved snapshot of config.yaml.
@@ -134,16 +134,16 @@ type ConfigRevision struct {
 
 // AnalyticsResponse is returned by GET /v8/management/observability/analytics.
 type AnalyticsResponse struct {
-	Window          string                  `json:"window"`
-	StorageBackend  string                  `json:"storage_backend"`
-	PostgresEnabled bool                    `json:"postgres_enabled"`
-	Summary         AnalyticsSummary        `json:"summary"`
-	TimeSeries      []AnalyticsBucketPoint  `json:"time_series"`
-	ByModel         []AnalyticsGroupRow     `json:"by_model"`
-	ByProvider      []AnalyticsGroupRow     `json:"by_provider"`
-	ByAccount       []AnalyticsGroupRow     `json:"by_account"`
-	RecentRequests  []UsageEvent            `json:"recent_requests"`
-	Pricing         map[string]ModelPrice   `json:"pricing"`
+	Window          string                 `json:"window"`
+	StorageBackend  string                 `json:"storage_backend"`
+	PostgresEnabled bool                   `json:"postgres_enabled"`
+	Summary         AnalyticsSummary       `json:"summary"`
+	TimeSeries      []AnalyticsBucketPoint `json:"time_series"`
+	ByModel         []AnalyticsGroupRow    `json:"by_model"`
+	ByProvider      []AnalyticsGroupRow    `json:"by_provider"`
+	ByAccount       []AnalyticsGroupRow    `json:"by_account"`
+	RecentRequests  []UsageEvent           `json:"recent_requests"`
+	Pricing         map[string]ModelPrice  `json:"pricing"`
 }
 
 // AnalyticsSummary holds top-level KPI metrics for the requested window.

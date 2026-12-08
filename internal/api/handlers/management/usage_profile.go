@@ -99,7 +99,8 @@ func (h *Handler) DeleteUsageProfileSeed(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"removed": removed, "profile": store.UsageProfile(time.Now().UTC())})
 }
 
-// GetUsageInsights returns T3 history and proxy usage breakdowns (?days=, 0 = all time).
+// GetUsageInsights returns usage breakdowns from the proxy usage records (?days=, 0 = all time;
+// ?filter=all|live|imported).
 func (h *Handler) GetUsageInsights(c *gin.Context) {
 	store := telemetry.DefaultStore()
 	if store == nil {
@@ -115,5 +116,5 @@ func (h *Handler) GetUsageInsights(c *gin.Context) {
 		}
 		days = n
 	}
-	c.JSON(http.StatusOK, store.Insights(days, time.Now().UTC()))
+	c.JSON(http.StatusOK, store.Insights(days, c.Query("filter"), time.Now().UTC()))
 }

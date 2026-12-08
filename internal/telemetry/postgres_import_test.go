@@ -19,7 +19,7 @@ func TestPostgresProfileAndInsights(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sink: %v", err)
 	}
-	for _, q := range []string{`TRUNCATE cpa_t3_usage, cpa_t3_sources, cpa_profile_settings, cpa_meta, cpa_usage_records`} {
+	for _, q := range []string{`TRUNCATE cpa_usage_imports, cpa_profile_settings, cpa_meta, cpa_usage_records`} {
 		if _, err := pg.pool.Exec(pgTestCtx(t), q); err != nil {
 			t.Fatalf("truncate: %v", err)
 		}
@@ -67,10 +67,13 @@ func TestPostgresProfileAndInsights(t *testing.T) {
 	}
 
 	rows, err := ParseSeedJSONL(strings.NewReader(
-		`{"hour":"2026-11-10T02","driver":"codex","model":"gpt-6-astra","tokens":300,"requests":2,"input_tokens":200,"output_tokens":100,"cached_tokens":50}` + "\n" +
-			`{"hour":"2026-11-10T02","driver":"antigravity","model":"gemini-4-neon","tokens":700,"requests":3}` + "\n"))
+		`{"hour":"2026-11-10T02","provider":"codex","model":"gpt-6-astra","tokens":300,"requests":2,"input_tokens":200,"output_tokens":100,"cache_read_tokens":50}` + "\n" +
+			`{"hour":"2026-11-10T02","provider":"antigravity","model":"gemini-4-neon","tokens":700,"requests":3}` + "\n"))
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("parse: %v %+v", err, rows)
+	}
+	if _, err := store2.ImportProfileSeed("live", rows); err == nil {
+		t.Fatal("reserved source name must be rejected")
 	}
 	meta, err := store2.ImportProfileSeed("laptop", rows)
 	if err != nil || meta.Hours != 1 || meta.Tokens != 1000 || meta.Requests != 5 {
@@ -80,18 +83,24 @@ func TestPostgresProfileAndInsights(t *testing.T) {
 		t.Fatalf("re-import must be idempotent: %v", err)
 	}
 
-	ins := store2.Insights(0, time.Now().UTC())
-	if !ins.Available || ins.T3.Totals.Tokens != 1100 || ins.T3.Totals.Requests != 6 {
-		t.Fatalf("t3 totals: %+v reason=%q", ins.T3.Totals, ins.Reason)
+	now := time.Now().UTC()
+	all := store2.Insights(0, "all", now)
+	if !all.Available || all.Totals.Tokens != 1115 || all.Totals.Requests != 7 {
+		t.Fatalf("all totals: %+v reason=%q", all.Totals, all.Reason)
 	}
-	if len(ins.T3.ByModel) != 3 || ins.T3.ByModel[0].Key != "gemini-4-neon" {
-		t.Fatalf("by model: %+v", ins.T3.ByModel)
+	imported := store2.Insights(0, "imported", now)
+	if imported.Totals.Tokens != 1100 { // old-box (100) + laptop (1000)
+		t.Fatalf("imported totals: %+v", imported.Totals)
 	}
-	if ins.T3.Heatmap[2][9] != 1000 { // Tue 2026-11-10 02:00 UTC = 09:00 Jakarta
-		t.Fatalf("heatmap should use the profile timezone: %+v", ins.T3.Heatmap[2])
+	live := store2.Insights(0, "live", now)
+	if live.Totals.Tokens != 15 {
+		t.Fatalf("live totals: %+v", live.Totals)
 	}
-	if ins.Proxy.Totals.Tokens != 15 {
-		t.Fatalf("proxy totals: %+v", ins.Proxy.Totals)
+	if len(imported.ByModel) < 2 || imported.ByModel[0].Key != "gemini-4-neon" {
+		t.Fatalf("by model: %+v", imported.ByModel)
+	}
+	if imported.Heatmap[2][9] != 1000 { // Tue 2026-11-10 02:00 UTC = 09:00 Jakarta
+		t.Fatalf("heatmap should use the profile timezone: %+v", imported.Heatmap[2])
 	}
 
 	if n, err := store2.DeleteProfileSeed("laptop"); err != nil || n != 1 {

@@ -76,7 +76,7 @@ func (s *Store) liveHourlyTokens() map[time.Time]float64 {
 		ctx, cancel := pgCtx()
 		defer cancel()
 		rows, err := pg.pool.Query(ctx,
-			`SELECT date_trunc('hour', ts), SUM(total_tokens)::float8 FROM cpa_usage_records GROUP BY 1 HAVING SUM(total_tokens) > 0`)
+			`SELECT date_trunc('hour', ts), SUM(total_tokens)::float8 FROM cpa_usage_records WHERE NOT (`+importedPredicate+`) GROUP BY 1 HAVING SUM(total_tokens) > 0`)
 		if err == nil {
 			defer rows.Close()
 			live := map[time.Time]float64{}

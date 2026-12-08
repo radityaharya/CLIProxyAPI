@@ -18,6 +18,9 @@ import (
 var bucketUsageProfile = []byte("usage_profile")
 
 const (
+	liveSource     = "live"
+	backfillSource = "bbolt-backfill"
+
 	profileSettingsKey = "settings"
 	seedKeyPrefix      = "seed|"
 	seedMetaPrefix     = "meta|"
@@ -73,23 +76,24 @@ func (p ProfileSettings) Validate() error {
 	return nil
 }
 
-// SeedHour is one hour of imported usage. Hour is a UTC "YYYY-MM-DDTHH" bucket.
-// Driver and Model are optional attribution; rows without them are stored as
-// unattributed. Tokens is input+output unless the uploader says otherwise.
+// SeedHour is one imported hour of usage in the proxy's native record shape: the
+// same provider/model/token fields live requests are stored with, pre-aggregated
+// per UTC hour ("YYYY-MM-DDTHH"). Provider and Model are optional.
 type SeedHour struct {
-	Hour                string `json:"hour"`
-	Driver              string `json:"driver,omitempty"`
-	Model               string `json:"model,omitempty"`
-	Tokens              int64  `json:"tokens"`
-	Requests            int64  `json:"requests"`
-	InputTokens         int64  `json:"input_tokens,omitempty"`
-	OutputTokens        int64  `json:"output_tokens,omitempty"`
-	CachedTokens        int64  `json:"cached_tokens,omitempty"`
-	CacheCreationTokens int64  `json:"cache_creation_tokens,omitempty"`
-	ReasoningTokens     int64  `json:"reasoning_tokens,omitempty"`
+	Hour                string  `json:"hour"`
+	Provider            string  `json:"provider,omitempty"`
+	Model               string  `json:"model,omitempty"`
+	Tokens              int64   `json:"tokens"`
+	Requests            int64   `json:"requests"`
+	InputTokens         int64   `json:"input_tokens,omitempty"`
+	OutputTokens        int64   `json:"output_tokens,omitempty"`
+	ReasoningTokens     int64   `json:"reasoning_tokens,omitempty"`
+	CacheReadTokens     int64   `json:"cache_read_tokens,omitempty"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens,omitempty"`
+	EstimatedUSD        float64 `json:"estimated_usd,omitempty"`
 }
 
-func (h SeedHour) attribution() string { return h.Hour + "|" + h.Driver + "|" + h.Model }
+func (h SeedHour) attribution() string { return h.Hour + "|" + h.Provider + "|" + h.Model }
 
 // SeedSource summarises one imported dataset (usually one machine).
 type SeedSource struct {
@@ -121,23 +125,24 @@ type UsageProfile struct {
 }
 
 // ParseSeedJSONL reads JSON lines of {"hour"|"ts", "tokens", "requests"} and
-// aggregates them per UTC hour, driver and model. "ts" (RFC3339) rows are bucketed;
-// rows lacking "tokens" fall back to input_tokens+output_tokens. Optional fields:
-// driver, model, cached_tokens, cache_creation_tokens, reasoning_tokens.
+// aggregates them per UTC hour, provider and model. "ts" (RFC3339) rows are bucketed;
+// rows lacking "tokens" fall back to input_tokens+output_tokens. Optional fields use
+// the proxy's usage-record names: provider, model, reasoning_tokens,
+// cache_read_tokens, cache_creation_tokens.
 // Blank and '#' lines are skipped.
 func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 	type row struct {
 		Hour                string `json:"hour"`
 		TS                  string `json:"ts"`
-		Driver              string `json:"driver"`
+		Provider            string `json:"provider"`
 		Model               string `json:"model"`
 		Tokens              int64  `json:"tokens"`
 		Requests            *int64 `json:"requests"`
 		InputTokens         int64  `json:"input_tokens"`
 		OutputTokens        int64  `json:"output_tokens"`
-		CachedTokens        int64  `json:"cached_tokens"`
-		CacheCreationTokens int64  `json:"cache_creation_tokens"`
 		ReasoningTokens     int64  `json:"reasoning_tokens"`
+		CacheReadTokens     int64  `json:"cache_read_tokens"`
+		CacheCreationTokens int64  `json:"cache_creation_tokens"`
 	}
 	agg := map[string]*SeedHour{}
 	sc := bufio.NewScanner(r)
@@ -175,13 +180,13 @@ func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 			requests = *rw.Requests
 		}
 		if tokens < 0 || requests < 0 || rw.InputTokens < 0 || rw.OutputTokens < 0 ||
-			rw.CachedTokens < 0 || rw.CacheCreationTokens < 0 || rw.ReasoningTokens < 0 {
+			rw.CacheReadTokens < 0 || rw.CacheCreationTokens < 0 || rw.ReasoningTokens < 0 {
 			return nil, fmt.Errorf("line %d: negative values are not allowed", line)
 		}
 		key := SeedHour{
-			Hour:   hour.UTC().Format(profileHourLayout),
-			Driver: clipLabel(rw.Driver),
-			Model:  clipLabel(rw.Model),
+			Hour:     hour.UTC().Format(profileHourLayout),
+			Provider: clipLabel(rw.Provider),
+			Model:    clipLabel(rw.Model),
 		}
 		cur := agg[key.attribution()]
 		if cur == nil {
@@ -192,7 +197,7 @@ func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 		cur.Requests += requests
 		cur.InputTokens += rw.InputTokens
 		cur.OutputTokens += rw.OutputTokens
-		cur.CachedTokens += rw.CachedTokens
+		cur.CacheReadTokens += rw.CacheReadTokens
 		cur.CacheCreationTokens += rw.CacheCreationTokens
 		cur.ReasoningTokens += rw.ReasoningTokens
 	}
@@ -236,7 +241,13 @@ func collapseSeedHours(rows []SeedHour) []SeedHour {
 }
 
 // ValidSeedSource reports whether name is a legal seed source identifier.
-func ValidSeedSource(name string) bool { return seedSourcePattern.MatchString(name) }
+func ValidSeedSource(name string) bool {
+	switch strings.ToLower(name) {
+	case liveSource, backfillSource:
+		return false
+	}
+	return seedSourcePattern.MatchString(name)
+}
 
 // ProfileSettings returns the stored settings merged over defaults.
 func (s *Store) ProfileSettings() ProfileSettings {
@@ -329,7 +340,11 @@ func (s *Store) ImportProfileSeed(source string, rows []SeedHour) (SeedSource, e
 		}
 	}
 	if pg != nil {
-		if err := pg.ReplaceT3Source(source, rows); err != nil {
+		for i := range rows {
+			r := &rows[i]
+			r.EstimatedUSD = s.EstimateUSD(r.Model, r.InputTokens, r.OutputTokens, r.ReasoningTokens, r.CacheReadTokens, r.CacheCreationTokens)
+		}
+		if err := pg.ReplaceUsageImport(source, rows); err != nil {
 			return meta, err
 		}
 		s.invalidateProfile()
@@ -361,7 +376,7 @@ func (s *Store) ImportProfileSeed(source string, rows []SeedHour) (SeedSource, e
 // It returns the number of sources removed.
 func (s *Store) DeleteProfileSeed(source string) (int, error) {
 	if pg := s.pgSink(); pg != nil {
-		removed, err := pg.DeleteT3Sources(source)
+		removed, err := pg.DeleteUsageImports(source)
 		if err == nil && removed > 0 {
 			s.invalidateProfile()
 		}
@@ -437,7 +452,7 @@ func (s *Store) buildUsageProfile(now time.Time) UsageProfile {
 
 	live = s.liveHourlyTokens()
 	if pg := s.pgSink(); pg != nil {
-		if hours, srcs, err := pg.T3SeedHours(); err == nil {
+		if hours, srcs, err := pg.ImportedHours(); err == nil {
 			seed, sources = hours, srcs
 		} else {
 			log.WithError(err).Warn("telemetry: postgres seed read failed")

@@ -66,22 +66,8 @@ CREATE TABLE IF NOT EXISTS cpa_config_revisions (
 ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS requests BIGINT NOT NULL DEFAULT 1;
 ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS errors BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'live';
-CREATE TABLE IF NOT EXISTS cpa_t3_usage (
-	source TEXT NOT NULL,
-	hour TIMESTAMPTZ NOT NULL,
-	driver TEXT NOT NULL DEFAULT '',
-	model TEXT NOT NULL DEFAULT 'unknown',
-	requests BIGINT NOT NULL DEFAULT 0,
-	tokens BIGINT NOT NULL DEFAULT 0,
-	input_tokens BIGINT NOT NULL DEFAULT 0,
-	output_tokens BIGINT NOT NULL DEFAULT 0,
-	cached_tokens BIGINT NOT NULL DEFAULT 0,
-	cache_creation_tokens BIGINT NOT NULL DEFAULT 0,
-	reasoning_tokens BIGINT NOT NULL DEFAULT 0,
-	PRIMARY KEY (source, hour, driver, model)
-);
-CREATE INDEX IF NOT EXISTS idx_cpa_t3_usage_hour ON cpa_t3_usage (hour);
-CREATE TABLE IF NOT EXISTS cpa_t3_sources (
+CREATE INDEX IF NOT EXISTS idx_cpa_usage_source ON cpa_usage_records (source, ts);
+CREATE TABLE IF NOT EXISTS cpa_usage_imports (
 	source TEXT PRIMARY KEY,
 	imported_at TIMESTAMPTZ NOT NULL
 );

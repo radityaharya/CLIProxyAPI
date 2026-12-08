@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Export T3 Code usage as hourly seed rows for the CLIProxyAPI usage profile.
 
-Reads only per-turn timestamps, model/driver names and token counts from a T3
-statev2.sqlite (never message content), aggregates them per UTC hour, driver and
-model, and either writes JSONL or uploads it to the proxy. Dry run by default.
+Converts T3 Code history into CLIProxyAPI's own usage-record shape (provider,
+model, input/output/reasoning/cache_read/cache_creation tokens) aggregated per UTC
+hour, then writes JSONL or uploads it so the proxy stores it next to its live
+traffic. Reads only timestamps, model names and token counts from a T3
+statev2.sqlite, never message content. Dry run by default.
 
   # inspect what would be sent
   t3-usage-seed.py --db ~/.t3/userdata/statev2.sqlite
@@ -51,6 +53,21 @@ def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
 
 
+PROVIDER_BY_DRIVER = {"claudeAgent": "claude", "codex": "codex", "antigravity": "antigravity"}
+
+
+def native_names(driver, model):
+    """Map a T3 driver/model pair onto the provider and model names the proxy records."""
+    model = model or "unknown"
+    driver = driver or ""
+    if driver in PROVIDER_BY_DRIVER:
+        return PROVIDER_BY_DRIVER[driver], model
+    if "/" in model:  # opencode models look like "cliproxy/claude-sonnet-5-5"
+        prefix, _, rest = model.partition("/")
+        return prefix, rest
+    return driver or "unknown", model
+
+
 def num(usage, key):
     try:
         return max(0, int(usage.get(key) or 0))
@@ -79,21 +96,22 @@ def export_hours(db_path):
                 continue
             # T3 driver ids can look like "codex" or "node:..." when the thread row is missing.
             driver = driver if driver and not str(driver).startswith("node:") else ""
-            key = (ts.strftime("%Y-%m-%dT%H"), driver, model or "unknown")
+            provider, model = native_names(driver, model)
+            key = (ts.strftime("%Y-%m-%dT%H"), provider, model)
             row = agg[key]
             row["tokens"] += inp + out
             row["requests"] += 1
             row["input_tokens"] += inp
             row["output_tokens"] += out
-            row["cached_tokens"] += num(usage, "cachedInputTokens")
+            row["cache_read_tokens"] += num(usage, "cachedInputTokens")
             row["cache_creation_tokens"] += num(usage, "cacheCreationTokens")
             row["reasoning_tokens"] += num(usage, "reasoningTokens")
         con.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
     rows = []
-    for (hour, driver, model), v in sorted(agg.items()):
-        rows.append({"hour": hour, "driver": driver, "model": model, **{k: x for k, x in v.items() if x}})
+    for (hour, provider, model), v in sorted(agg.items()):
+        rows.append({"hour": hour, "provider": provider, "model": model, **{k: x for k, x in v.items() if x}})
     return rows
 
 
