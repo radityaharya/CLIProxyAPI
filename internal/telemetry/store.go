@@ -198,6 +198,10 @@ type Store struct {
 	pg      *PostgresSink
 	pricing map[string]ModelPrice
 	recent  []UsageEvent
+
+	profMu       sync.Mutex
+	profCache    *UsageProfile
+	profCachedAt time.Time
 }
 
 var (
@@ -233,6 +237,7 @@ func InitDefaultStore(dbPath, postgresDSN string) (*Store, error) {
 			bucketPricingTable,
 			bucketKeyUsageDaily,
 			bucketKeyUsageWeekly,
+			bucketUsageProfile,
 		} {
 			if _, errCreate := tx.CreateBucketIfNotExists(b); errCreate != nil {
 				return errCreate
