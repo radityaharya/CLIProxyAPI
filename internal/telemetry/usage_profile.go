@@ -36,9 +36,6 @@ var seedSourcePattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 // ProfileSettings control how the usage profile is built.
 type ProfileSettings struct {
 	Timezone string `json:"timezone"`
-	// DayMultipliers scale the imported seed per weekday (Sunday=0). They are a prior
-	// only: live proxy data is never multiplied, so the profile converges on reality.
-	DayMultipliers [7]float64 `json:"day_multipliers"`
 	// SeedWeeks is the seed's initial weight, in pseudo-weeks of observed data.
 	SeedWeeks float64 `json:"seed_weeks"`
 	// HalfLifeWeeks is how fast the seed's weight halves as live weeks accumulate.
@@ -47,19 +44,17 @@ type ProfileSettings struct {
 
 // ProfileSettingsPatch is a partial update; nil fields keep their value.
 type ProfileSettingsPatch struct {
-	Timezone       *string     `json:"timezone"`
-	DayMultipliers *[7]float64 `json:"day_multipliers"`
-	SeedWeeks      *float64    `json:"seed_weeks"`
-	HalfLifeWeeks  *float64    `json:"half_life_weeks"`
+	Timezone      *string  `json:"timezone"`
+	SeedWeeks     *float64 `json:"seed_weeks"`
+	HalfLifeWeeks *float64 `json:"half_life_weeks"`
 }
 
 // DefaultProfileSettings returns the shipped defaults.
 func DefaultProfileSettings() ProfileSettings {
 	return ProfileSettings{
-		Timezone:       "Asia/Jakarta",
-		DayMultipliers: [7]float64{0.3, 1, 1, 1, 1, 1, 0.3},
-		SeedWeeks:      3,
-		HalfLifeWeeks:  6,
+		Timezone:      "Asia/Jakarta",
+		SeedWeeks:     3,
+		HalfLifeWeeks: 6,
 	}
 }
 
@@ -67,11 +62,6 @@ func DefaultProfileSettings() ProfileSettings {
 func (p ProfileSettings) Validate() error {
 	if _, err := time.LoadLocation(p.Timezone); err != nil {
 		return fmt.Errorf("invalid timezone %q", p.Timezone)
-	}
-	for i, m := range p.DayMultipliers {
-		if math.IsNaN(m) || m < 0 || m > 5 {
-			return fmt.Errorf("day_multipliers[%d] must be within 0..5", i)
-		}
 	}
 	if math.IsNaN(p.SeedWeeks) || p.SeedWeeks < 0 || p.SeedWeeks > 26 {
 		return fmt.Errorf("seed_weeks must be within 0..26")
@@ -215,9 +205,6 @@ func (s *Store) UpdateProfileSettings(patch ProfileSettingsPatch) (ProfileSettin
 	cur := s.ProfileSettings()
 	if patch.Timezone != nil {
 		cur.Timezone = strings.TrimSpace(*patch.Timezone)
-	}
-	if patch.DayMultipliers != nil {
-		cur.DayMultipliers = *patch.DayMultipliers
 	}
 	if patch.SeedWeeks != nil {
 		cur.SeedWeeks = *patch.SeedWeeks
@@ -429,14 +416,7 @@ func computeUsageProfile(live, seed map[time.Time]float64, settings ProfileSetti
 	var liveWeeks float64
 	if start, end, ok := hourSpan(seed); ok {
 		if shape, ok := shapeFromHours(seed, start, end, loc); ok {
-			for d := 0; d < 7; d++ {
-				for h := 0; h < 24; h++ {
-					shape[d][h] *= settings.DayMultipliers[d]
-				}
-			}
-			if normalizeMean(&shape) {
-				seedShape = &shape
-			}
+			seedShape = &shape
 		}
 	}
 	if start, _, ok := hourSpan(live); ok {

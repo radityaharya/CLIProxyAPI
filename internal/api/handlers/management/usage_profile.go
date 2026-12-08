@@ -21,7 +21,7 @@ func (h *Handler) GetUsageProfile(c *gin.Context) {
 	c.JSON(http.StatusOK, store.UsageProfile(time.Now().UTC()))
 }
 
-// PutUsageProfile updates profile settings (timezone, day multipliers, seed decay).
+// PutUsageProfile updates profile settings (timezone, seed decay).
 func (h *Handler) PutUsageProfile(c *gin.Context) {
 	store := telemetry.DefaultStore()
 	if store == nil {

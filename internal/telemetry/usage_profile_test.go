@@ -49,7 +49,7 @@ func TestComputeUsageProfile_FlatWhenEmpty(t *testing.T) {
 	}
 }
 
-func TestComputeUsageProfile_SeedUsesWeekendMultiplierAndLiveTakesOver(t *testing.T) {
+func TestComputeUsageProfile_SeedFollowsDataAndLiveTakesOver(t *testing.T) {
 	loc, _ := time.LoadLocation("Asia/Jakarta")
 	now := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
 	seed := map[time.Time]float64{}
@@ -66,8 +66,8 @@ func TestComputeUsageProfile_SeedUsesWeekendMultiplierAndLiveTakesOver(t *testin
 	if p.Phase != "seed" {
 		t.Fatalf("phase = %s", p.Phase)
 	}
-	if p.DayShare[time.Sunday] >= p.DayShare[time.Wednesday]*0.6 {
-		t.Fatalf("sunday share %.3f should be well below wednesday %.3f", p.DayShare[time.Sunday], p.DayShare[time.Wednesday])
+	if math.Abs(p.DayShare[time.Sunday]-p.DayShare[time.Wednesday]) > 0.01 {
+		t.Fatalf("identical days should weigh equally: sunday %.3f vs wednesday %.3f", p.DayShare[time.Sunday], p.DayShare[time.Wednesday])
 	}
 
 	// Live data that uses weekends fully, for many weeks, should dominate the seed.
@@ -89,11 +89,14 @@ func TestComputeUsageProfile_SeedUsesWeekendMultiplierAndLiveTakesOver(t *testin
 	}
 }
 
-func TestWeightedTimeLeft_WeekendMultiplierLowersIdeal(t *testing.T) {
+func TestWeightedTimeLeft_QuietWeekendLowersIdeal(t *testing.T) {
+	loc, _ := time.LoadLocation("Asia/Jakarta")
 	now := time.Date(2026, 12, 9, 5, 0, 0, 0, time.UTC) // Wed 12:00 Jakarta
 	seed := map[time.Time]float64{}
-	for t0 := now.Add(-28 * 24 * time.Hour).Truncate(time.Hour); t0.Before(now); t0 = t0.Add(time.Hour) {
-		seed[t0] = 100
+	for t0 := now.Add(-56 * 24 * time.Hour).Truncate(time.Hour); t0.Before(now); t0 = t0.Add(time.Hour) {
+		if wd := t0.In(loc).Weekday(); wd != time.Saturday && wd != time.Sunday {
+			seed[t0] = 100
+		}
 	}
 	p := computeUsageProfile(nil, seed, DefaultProfileSettings(), now)
 	reset := time.Date(2026, 12, 14, 2, 0, 0, 0, time.UTC) // Mon 09:00 Jakarta
@@ -103,7 +106,7 @@ func TestWeightedTimeLeft_WeekendMultiplierLowersIdeal(t *testing.T) {
 	}
 	linear := reset.Sub(now).Hours() / 168
 	if weighted >= linear {
-		t.Fatalf("weighted %.3f should be below linear %.3f when weekend is down-weighted", weighted, linear)
+		t.Fatalf("weighted %.3f should be below linear %.3f when the data shows quiet weekends", weighted, linear)
 	}
 }
 
@@ -129,17 +132,16 @@ func TestStoreUsageProfile_ImportReplaceDeleteAndSettings(t *testing.T) {
 		t.Fatalf("re-import should replace: %+v", p.Sources)
 	}
 
-	sunday := 1.0
-	patch := ProfileSettingsPatch{DayMultipliers: &[7]float64{sunday, 1, 1, 1, 1, 1, 1}}
-	if _, err := store.UpdateProfileSettings(patch); err != nil {
+	seedWeeks := 5.0
+	if _, err := store.UpdateProfileSettings(ProfileSettingsPatch{SeedWeeks: &seedWeeks}); err != nil {
 		t.Fatalf("settings: %v", err)
 	}
 	bad := "Mars/Base"
 	if _, err := store.UpdateProfileSettings(ProfileSettingsPatch{Timezone: &bad}); err == nil {
 		t.Fatal("expected timezone error")
 	}
-	if got := store.ProfileSettings().DayMultipliers[0]; got != 1 {
-		t.Fatalf("multiplier not persisted: %v", got)
+	if got := store.ProfileSettings().SeedWeeks; got != 5 {
+		t.Fatalf("seed_weeks not persisted: %v", got)
 	}
 
 	if n, err := store.DeleteProfileSeed(""); err != nil || n != 1 {
