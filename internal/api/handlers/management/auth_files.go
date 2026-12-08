@@ -636,6 +636,11 @@ func reconcileAuthFileCooldownState(auth *coreauth.Auth, now time.Time) (unavail
 		return true, coreauth.StatusError, statusMessage, nextRetry
 	}
 
+	// Check active quota reserve floor stop (soft-blocked before hitting 0% quota).
+	if reserve := coreauth.EvaluateQuotaReserve(auth, "", now); reserve.Blocked {
+		return true, coreauth.StatusActive, reserve.Message, reserve.ResetAt
+	}
+
 	// If the credential was not marked unavailable and has no active credential cooldown, keep unavailable=false.
 	if !auth.Unavailable && !hasActiveCredCooldown {
 		if status == coreauth.StatusError && hasSchedulableModels && !allSchedulableBlocked {
@@ -825,6 +830,16 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if requestRetry, ok := auth.RequestRetryOverride(); ok {
 		entry["request_retry"] = requestRetry
 	}
+	if reserve5h, ok := auth.QuotaReserve5hOverride(); ok {
+		entry[coreauth.MetadataKeyQuotaReserve5hPercent] = reserve5h
+	}
+	if reserveWeekly, ok := auth.QuotaReserveWeeklyOverride(); ok {
+		entry[coreauth.MetadataKeyQuotaReserveWeeklyPercent] = reserveWeekly
+	}
+	if auth.QuotaReserveBypass() {
+		entry[coreauth.MetadataKeyQuotaReserveOverride] = true
+	}
+	entry["quota_reserve"] = coreauth.QuotaReserveStateForAuth(auth, time.Now().UTC())
 	if quota.v8 {
 		// OAuth login entry the credential was signed in through; multi-entry plugins store it
 		// next to the provider, and the deprecated v0 route keeps its frozen response shape.

@@ -183,6 +183,16 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	if skipAntigravityTOSRefreshEnabled(previousCfg) != skipAntigravityTOSRefreshEnabled(cfg) || antigravityRefreshSettings(previousCfg) != antigravityRefreshSettings(cfg) {
 		m.rescheduleAntigravityRefreshLoop()
 	}
+	nextReservePolicy := QuotaReservePolicy{
+		Enabled:                    cfg.Routing.QuotaReserve.Enabled,
+		SessionMinRemainingPercent: cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:  cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+	}.Normalize()
+	prevReservePolicy := GlobalQuotaReservePolicy()
+	SetGlobalQuotaReservePolicy(nextReservePolicy)
+	if prevReservePolicy != nextReservePolicy && m.scheduler != nil {
+		m.scheduler.reevaluateAll(time.Now())
+	}
 	clearedCooldowns := m.clearDisabledCooldownStates(cfg)
 	if clearedCooldowns && oldCooldownStore != nil {
 		m.mu.Lock()
@@ -196,6 +206,48 @@ func (m *Manager) setConfigSnapshotLocked(cfg *internalconfig.Config) bool {
 	}
 	m.rebuildAPIKeyModelAliasFromRuntimeConfig()
 	return clearedCooldowns
+}
+
+// SetQuotaReservePolicy applies an updated global quota reserve policy immediately
+// and re-evaluates scheduler availability across all model shards.
+func (m *Manager) SetQuotaReservePolicy(policy QuotaReservePolicy) {
+	normalized := policy.Normalize()
+	prev := GlobalQuotaReservePolicy()
+	SetGlobalQuotaReservePolicy(normalized)
+	if m != nil && m.scheduler != nil && prev != normalized {
+		m.scheduler.reevaluateAll(time.Now())
+	}
+}
+
+// ObserveQuotaSignals records externally fetched quota probe headers (e.g. from
+// Management API usage calls) onto an existing credential and updates scheduler state.
+func (m *Manager) ObserveQuotaSignals(ctx context.Context, authID, provider string, headers http.Header, observedAt time.Time) bool {
+	if m == nil || strings.TrimSpace(authID) == "" || len(headers) == 0 {
+		return false
+	}
+	if observedAt.IsZero() {
+		observedAt = time.Now()
+	}
+	var authSnapshot *Auth
+	changed := false
+	m.mu.Lock()
+	if auth, ok := m.auths[authID]; ok && auth != nil {
+		targetProvider := strings.TrimSpace(provider)
+		if targetProvider == "" {
+			targetProvider = auth.Provider
+		}
+		if auth.Quota.ObserveResponseHeadersForProvider(targetProvider, headers, observedAt) {
+			auth.Generation++
+			auth.UpdatedAt = observedAt
+			authSnapshot = auth.Clone()
+			changed = true
+		}
+	}
+	m.mu.Unlock()
+	if changed && m.scheduler != nil && authSnapshot != nil {
+		m.scheduler.upsertAuthResult(authSnapshot, nil, true)
+	}
+	return changed
 }
 
 // ApplyConfigWithCooldownStateStore serializes a config update with its cooldown
@@ -2230,6 +2282,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	scheduleUnauthorizedRefresh := false
 	terminalAntigravityGrant := false
 	releasedCredentialQuota := false
+	quotaReserveChanged := false
 	appliedVerification := false
 	wasTOSSkippedBefore := false
 	now := time.Now()
@@ -3050,9 +3103,14 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 		auth.UpdatedAt = now
 
 		if !result.SkipQuotaObservation {
+			reserveBefore := EvaluateQuotaReserve(auth, "", now)
 			auth.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
 			if modelState != nil {
 				modelState.Quota.ObserveResponseHeadersForProvider(result.Provider, responseHeaders, now)
+			}
+			reserveAfter := EvaluateQuotaReserve(auth, "", now)
+			if reserveBefore.Blocked != reserveAfter.Blocked || !reserveBefore.ResetAt.Equal(reserveAfter.ResetAt) {
+				quotaReserveChanged = true
 			}
 		}
 
@@ -3066,7 +3124,7 @@ func (m *Manager) markResult(ctx context.Context, result Result) bool {
 	m.mu.Unlock()
 	releaseMutation()
 	if m.scheduler != nil && authSnapshot != nil {
-		credentialScopedResult := result.CredentialScope || scheduleUnauthorizedRefresh || releasedCredentialQuota || terminalAntigravityGrant
+		credentialScopedResult := result.CredentialScope || scheduleUnauthorizedRefresh || releasedCredentialQuota || terminalAntigravityGrant || quotaReserveChanged
 		var targetModels []string
 		if !credentialScopedResult && modelKey != "" {
 			targetModels = append(targetModels, modelKey)

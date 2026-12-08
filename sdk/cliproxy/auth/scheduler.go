@@ -1527,6 +1527,63 @@ func (m *modelScheduler) promoteExpiredLocked(now time.Time) {
 	}
 }
 
+// reevaluateAllLocked recalculates every entry's scheduling state (e.g. after a global
+// quota reserve policy change) and rebuilds shard indexes when any entry transitions.
+func (m *modelScheduler) reevaluateAllLocked(now time.Time) {
+	if m == nil || len(m.entries) == 0 {
+		return
+	}
+	changed := false
+	for _, entry := range m.entries {
+		if entry == nil || entry.auth == nil {
+			continue
+		}
+		prevState := entry.state
+		prevNext := entry.nextRetryAt
+		blocked, reason, next := isAuthBlockedForModel(entry.auth, m.modelKey, now)
+		switch {
+		case !blocked:
+			entry.state = scheduledStateReady
+			entry.nextRetryAt = time.Time{}
+		case reason == blockReasonCooldown:
+			entry.state = scheduledStateCooldown
+			entry.nextRetryAt = next
+		case reason == blockReasonDisabled:
+			entry.state = scheduledStateDisabled
+			entry.nextRetryAt = time.Time{}
+		default:
+			entry.state = scheduledStateBlocked
+			entry.nextRetryAt = next
+		}
+		if entry.state != prevState || !entry.nextRetryAt.Equal(prevNext) {
+			changed = true
+		}
+	}
+	if changed {
+		m.rebuildIndexesLocked()
+	}
+}
+
+// reevaluateAll re-checks availability for every credential in every model shard.
+func (s *authScheduler) reevaluateAll(now time.Time) {
+	if s == nil {
+		return
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, provider := range s.providers {
+		if provider == nil {
+			continue
+		}
+		for _, shard := range provider.modelShards {
+			shard.reevaluateAllLocked(now)
+		}
+	}
+}
+
 // pickReadyLocked selects the next ready auth from the highest available priority bucket.
 func (m *modelScheduler) pickReadyLocked(preferWebsocket bool, strategy schedulerStrategy, predicate func(*scheduledAuth) bool) *Auth {
 	if m == nil {

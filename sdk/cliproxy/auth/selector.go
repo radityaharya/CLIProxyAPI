@@ -1307,6 +1307,28 @@ func isAuthBlockedForModelWithOptions(ctx context.Context, auth *Auth, model str
 	}
 	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
 		credNext := auth.Quota.NextRecoverAt
+		if reserve := EvaluateQuotaReserve(auth, model, now); reserve.Blocked && reserve.ResetAt.After(credNext) {
+			credNext = reserve.ResetAt
+		}
+		if model != "" && len(auth.ModelStates) > 0 {
+			modelKey := canonicalModelLookupKey(model)
+			for stateModel, state := range auth.ModelStates {
+				if state == nil || modelStateLookupKey(auth, stateModel) != modelKey {
+					continue
+				}
+				if state.Status == StatusDisabled {
+					return true, blockReasonDisabled, time.Time{}
+				}
+				stateBlocked, _, next := availabilityBlock(state.Unavailable, state.Quota.Exceeded, state.NextRetryAfter, state.Quota.NextRecoverAt, now)
+				if stateBlocked && next.After(credNext) {
+					credNext = next
+				}
+			}
+		}
+		return true, blockReasonCooldown, credNext
+	}
+	if reserve := EvaluateQuotaReserve(auth, model, now); reserve.Blocked {
+		credNext := reserve.ResetAt
 		if model != "" && len(auth.ModelStates) > 0 {
 			modelKey := canonicalModelLookupKey(model)
 			for stateModel, state := range auth.ModelStates {

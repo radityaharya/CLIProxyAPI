@@ -132,6 +132,10 @@ func (s *Server) registerManagementRoutes() {
 		mgmt.PUT("/routing/strategy", s.mgmt.PutRoutingStrategy)
 		mgmt.PATCH("/routing/strategy", s.mgmt.PutRoutingStrategy)
 
+		mgmt.GET("/routing/quota-reserve", s.mgmt.GetRoutingQuotaReserve)
+		mgmt.PUT("/routing/quota-reserve", s.mgmt.PutRoutingQuotaReserve)
+		mgmt.PATCH("/routing/quota-reserve", s.mgmt.PutRoutingQuotaReserve)
+
 		mgmt.GET("/claude-api-key", s.mgmt.GetClaudeKeys)
 		mgmt.PUT("/claude-api-key", s.mgmt.PutClaudeKeys)
 		mgmt.PATCH("/claude-api-key", s.mgmt.PatchClaudeKey)

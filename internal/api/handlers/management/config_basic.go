@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/util"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	sdkconfig "github.com/router-for-me/CLIProxyAPI/v8/sdk/config"
 	log "github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
@@ -357,6 +359,100 @@ func (h *Handler) PutRoutingStrategy(c *gin.Context) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.cfg.Routing.Strategy = normalized
+	h.persistLocked(c)
+}
+
+// GetRoutingQuotaReserve returns the global quota reserve floor settings.
+func (h *Handler) GetRoutingQuotaReserve(c *gin.Context) {
+	if h == nil || h.cfg == nil {
+		c.JSON(http.StatusOK, gin.H{
+			"enabled":                       false,
+			"session-min-remaining-percent": 0,
+			"weekly-min-remaining-percent":  0,
+		})
+		return
+	}
+	h.mu.Lock()
+	qr := h.cfg.Routing.QuotaReserve
+	h.mu.Unlock()
+	policy := coreauth.QuotaReservePolicy{
+		Enabled:                    qr.Enabled,
+		SessionMinRemainingPercent: qr.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:  qr.WeeklyMinRemainingPercent,
+	}.Normalize()
+	c.JSON(http.StatusOK, gin.H{
+		"enabled":                       policy.Enabled,
+		"session-min-remaining-percent": policy.SessionMinRemainingPercent,
+		"weekly-min-remaining-percent":  policy.WeeklyMinRemainingPercent,
+	})
+}
+
+// PutRoutingQuotaReserve updates the global quota reserve floor settings.
+func (h *Handler) PutRoutingQuotaReserve(c *gin.Context) {
+	var body struct {
+		Enabled            *bool    `json:"enabled"`
+		SessionDash        *float64 `json:"session-min-remaining-percent"`
+		SessionSnake       *float64 `json:"session_min_remaining_percent"`
+		WeeklyDash         *float64 `json:"weekly-min-remaining-percent"`
+		WeeklySnake        *float64 `json:"weekly_min_remaining_percent"`
+	}
+	if errBindJSON := c.ShouldBindJSON(&body); errBindJSON != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid body"})
+		return
+	}
+	sessionPtr := body.SessionDash
+	if sessionPtr == nil {
+		sessionPtr = body.SessionSnake
+	}
+	weeklyPtr := body.WeeklyDash
+	if weeklyPtr == nil {
+		weeklyPtr = body.WeeklySnake
+	}
+	if body.Enabled == nil && sessionPtr == nil && weeklyPtr == nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "at least one quota reserve field is required"})
+		return
+	}
+	validatePercent := func(name string, ptr *float64) (float64, bool) {
+		if ptr == nil {
+			return 0, true
+		}
+		v := *ptr
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 99 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": fmt.Sprintf("%s must be between 0 and 99", name)})
+			return 0, false
+		}
+		return math.Round(v*100) / 100, true
+	}
+	sessionVal, ok := validatePercent("session-min-remaining-percent", sessionPtr)
+	if !ok {
+		return
+	}
+	weeklyVal, ok := validatePercent("weekly-min-remaining-percent", weeklyPtr)
+	if !ok {
+		return
+	}
+
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if body.Enabled != nil {
+		h.cfg.Routing.QuotaReserve.Enabled = *body.Enabled
+	}
+	if sessionPtr != nil {
+		h.cfg.Routing.QuotaReserve.SessionMinRemainingPercent = sessionVal
+	}
+	if weeklyPtr != nil {
+		h.cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent = weeklyVal
+	}
+	policy := coreauth.QuotaReservePolicy{
+		Enabled:                    h.cfg.Routing.QuotaReserve.Enabled,
+		SessionMinRemainingPercent: h.cfg.Routing.QuotaReserve.SessionMinRemainingPercent,
+		WeeklyMinRemainingPercent:  h.cfg.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+	}.Normalize()
+	if h.authManager != nil {
+		h.authManager.SetQuotaReservePolicy(policy)
+	} else {
+		coreauth.SetGlobalQuotaReservePolicy(policy)
+	}
 	h.persistLocked(c)
 }
 

@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/clienterror"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
+	coreauth "github.com/router-for-me/CLIProxyAPI/v8/sdk/cliproxy/auth"
 	"gopkg.in/yaml.v3"
 )
 
@@ -266,6 +267,13 @@ func (h *Handler) ConfigV8(c *gin.Context) {
 	}
 	next.SourceHash = saved.SourceHash()
 	h.cfg = next
+	if h.authManager != nil {
+		h.authManager.SetQuotaReservePolicy(coreauth.QuotaReservePolicy{
+			Enabled:                    next.Routing.QuotaReserve.Enabled,
+			SessionMinRemainingPercent: next.Routing.QuotaReserve.SessionMinRemainingPercent,
+			WeeklyMinRemainingPercent:  next.Routing.QuotaReserve.WeeklyMinRemainingPercent,
+		})
+	}
 	if prevSecretHash != next.RemoteManagement.SecretKey {
 		h.authCache.invalidate()
 	}

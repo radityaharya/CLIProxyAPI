@@ -233,6 +233,12 @@ func (h *Handler) APICall(c *gin.Context) {
 		return
 	}
 
+	if auth != nil && h.authManager != nil && resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if signals := coreauth.ParseUsageProbeQuotaSignals(auth.Provider, urlStr, respBody, resp.Header); len(signals) > 0 {
+			h.authManager.ObserveQuotaSignals(c.Request.Context(), auth.ID, auth.Provider, signals, time.Now())
+		}
+	}
+
 	c.JSON(http.StatusOK, apiCallResponse{
 		StatusCode: resp.StatusCode,
 		Header:     resp.Header,

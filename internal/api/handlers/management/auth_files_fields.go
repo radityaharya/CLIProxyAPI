@@ -455,6 +455,38 @@ func applyAuthFileFieldsPatch(targetAuth *coreauth.Auth, req map[string]json.Raw
 			}
 		} else if rootAuthFileField(fieldPath) == coreauth.AttributeWeight {
 			return &authFileFieldPatchError{message: "weight does not support nested fields"}
+		} else if fieldPath == coreauth.MetadataKeyQuotaReserve5hPercent || fieldPath == coreauth.MetadataKeyQuotaReserveWeeklyPercent {
+			if value == nil {
+				delete(targetAuth.Metadata, fieldPath)
+			} else {
+				num, okNumber := value.(json.Number)
+				if !okNumber {
+					return &authFileFieldPatchError{message: fmt.Sprintf("%s must be a number between 0 and 99 or null", fieldPath)}
+				}
+				parsed, errFloat := num.Float64()
+				if errFloat != nil || parsed < 0 || parsed > 99 {
+					return &authFileFieldPatchError{message: fmt.Sprintf("%s must be a number between 0 and 99 or null", fieldPath)}
+				}
+				targetAuth.Metadata[fieldPath] = parsed
+			}
+		} else if rootAuthFileField(fieldPath) == coreauth.MetadataKeyQuotaReserve5hPercent || rootAuthFileField(fieldPath) == coreauth.MetadataKeyQuotaReserveWeeklyPercent {
+			return &authFileFieldPatchError{message: fmt.Sprintf("%s does not support nested fields", rootAuthFileField(fieldPath))}
+		} else if fieldPath == coreauth.MetadataKeyQuotaReserveOverride {
+			if value == nil {
+				delete(targetAuth.Metadata, fieldPath)
+			} else {
+				b, okBool := value.(bool)
+				if !okBool {
+					return &authFileFieldPatchError{message: "quota_reserve_override must be a boolean or null"}
+				}
+				if b {
+					targetAuth.Metadata[fieldPath] = true
+				} else {
+					delete(targetAuth.Metadata, fieldPath)
+				}
+			}
+		} else if rootAuthFileField(fieldPath) == coreauth.MetadataKeyQuotaReserveOverride {
+			return &authFileFieldPatchError{message: "quota_reserve_override does not support nested fields"}
 		} else if fieldPath == "headers" {
 			applyAuthFileHeadersPatch(targetAuth, value)
 		} else if errSet := setAuthFileMetadataValue(targetAuth.Metadata, fieldPath, value); errSet != nil {

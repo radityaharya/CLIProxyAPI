@@ -855,6 +855,24 @@ type RoutingConfig struct {
 	// Matching ignores case and thinking suffixes (e.g. "claude-fable-5-2(high)" matches
 	// "claude-fable-5-2"). Empty by default. Ignored when SessionAffinity is false.
 	SessionAffinityRebindOnModels []string `yaml:"session-affinity-rebind-on-models,omitempty" json:"session-affinity-rebind-on-models,omitempty"`
+
+	// QuotaReserve configures minimum remaining quota floors so credentials stop receiving
+	// routed traffic before completely draining a quota window.
+	QuotaReserve QuotaReserveConfig `yaml:"quota-reserve,omitempty" json:"quota-reserve,omitempty"`
+}
+
+// QuotaReserveConfig configures global minimum remaining quota floors.
+type QuotaReserveConfig struct {
+	// Enabled turns on global quota reserve floors for credentials without an explicit override.
+	Enabled bool `yaml:"enabled,omitempty" json:"enabled,omitempty"`
+
+	// SessionMinRemainingPercent is the minimum remaining quota percentage (0-99) to preserve
+	// on short/session windows (Claude 5h, Codex primary, Devin daily, Antigravity).
+	SessionMinRemainingPercent float64 `yaml:"session-min-remaining-percent,omitempty" json:"session-min-remaining-percent,omitempty"`
+
+	// WeeklyMinRemainingPercent is the minimum remaining quota percentage (0-99) to preserve
+	// on long/weekly windows (Claude 7d, Codex secondary, Devin weekly).
+	WeeklyMinRemainingPercent float64 `yaml:"weekly-min-remaining-percent,omitempty" json:"weekly-min-remaining-percent,omitempty"`
 }
 
 // OAuthModelAlias defines a model ID alias for a specific channel.

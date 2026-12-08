@@ -22,6 +22,12 @@ func CanonicalCredentialMetadataKey(key string) string {
 		return "openapi_models"
 	case "proxy-url":
 		return "proxy_url"
+	case "quota-reserve-5h-percent":
+		return "quota_reserve_5h_percent"
+	case "quota-reserve-weekly-percent":
+		return "quota_reserve_weekly_percent"
+	case "quota-reserve-override":
+		return "quota_reserve_override"
 	case "request-retry":
 		return "request_retry"
 	case "request-scoped-errors":

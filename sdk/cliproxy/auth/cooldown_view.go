@@ -29,12 +29,28 @@ func CooldownSnapshotForAuth(auth *Auth, now time.Time) []CooldownView {
 	}
 	// Match the explicit credential-wide gate in isAuthBlockedForModel. Other
 	// auth-level fields can be model aggregates and must not become global gates.
+	credCoveredUntil := time.Time{}
 	if auth.Quota.Exceeded && auth.Quota.Reason == "credential_quota" && auth.Quota.NextRecoverAt.After(now) {
+		credCoveredUntil = auth.Quota.NextRecoverAt
 		views = append(views, newCooldownView("credential", "", auth.Quota.NextRecoverAt, now, auth.Quota, auth.StatusMessage, auth.LastError))
 	} else if len(auth.ModelStates) == 0 {
 		if blocked, _, next := availabilityBlock(auth.Unavailable, auth.Quota.Exceeded, auth.NextRetryAfter, auth.Quota.NextRecoverAt, now); blocked && next.After(now) {
+			credCoveredUntil = next
 			views = append(views, newCooldownView("credential", "", next, now, auth.Quota, auth.StatusMessage, auth.LastError))
 		}
+	}
+	if reserve := EvaluateQuotaReserve(auth, "", now); reserve.Blocked && reserve.ResetAt.After(now) && reserve.ResetAt.After(credCoveredUntil) {
+		remaining := reserve.ResetAt.Sub(now)
+		seconds := int64(remaining / time.Second)
+		if remaining%time.Second != 0 {
+			seconds++
+		}
+		views = append(views, CooldownView{
+			Scope:            "credential",
+			Reason:           "quota_reserve",
+			RetryAt:          reserve.ResetAt.UTC(),
+			RemainingSeconds: seconds,
+		})
 	}
 
 	// Sorting source keys makes ties deterministic after selector precedence.
