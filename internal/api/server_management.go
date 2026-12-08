@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -354,4 +355,62 @@ func (s *Server) serveManagementControlPanel(c *gin.Context) {
 	}
 
 	c.File(filePath)
+}
+
+func (s *Server) spaDir() string {
+	staticDir := managementasset.StaticDir(s.configFilePath)
+	if strings.TrimSpace(staticDir) == "" {
+		return ""
+	}
+	return filepath.Join(staticDir, "spa")
+}
+
+func (s *Server) tryServeSPAIndex(c *gin.Context) bool {
+	cfg := s.getConfig()
+	if cfg == nil || cfg.Home.Enabled || cfg.RemoteManagement.DisableControlPanel {
+		return false
+	}
+	path := c.Request.URL.Path
+	for _, blocked := range []string{"/v0/", "/v1/", "/v1beta/", "/v8/", "/api/", "/assets/", "/healthz", "/metrics"} {
+		if path == strings.TrimSuffix(blocked, "/") || strings.HasPrefix(path, blocked) {
+			return false
+		}
+	}
+	accept := strings.ToLower(c.GetHeader("Accept"))
+	if accept != "" && !strings.Contains(accept, "text/html") && !strings.Contains(accept, "*/*") {
+		return false
+	}
+	spaDir := s.spaDir()
+	if spaDir == "" {
+		return false
+	}
+	indexPath := filepath.Join(spaDir, "index.html")
+	if info, err := os.Stat(indexPath); err != nil || info.IsDir() {
+		return false
+	}
+	c.Header("Cache-Control", "no-cache")
+	c.File(indexPath)
+	return true
+}
+
+func (s *Server) serveSPAAsset(c *gin.Context) {
+	spaDir := s.spaDir()
+	if spaDir == "" {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	assetsRoot := filepath.Clean(filepath.Join(spaDir, "assets"))
+	rel := strings.TrimPrefix(filepath.Clean("/"+c.Param("filepath")), "/")
+	target := filepath.Clean(filepath.Join(assetsRoot, rel))
+	if target != assetsRoot && !strings.HasPrefix(target, assetsRoot+string(filepath.Separator)) {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	info, err := os.Stat(target)
+	if err != nil || info.IsDir() {
+		c.AbortWithStatus(http.StatusNotFound)
+		return
+	}
+	c.Header("Cache-Control", "public, max-age=31536000, immutable")
+	c.File(target)
 }

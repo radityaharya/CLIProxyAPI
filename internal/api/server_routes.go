@@ -156,8 +156,12 @@ func (s *Server) setupRoutes() {
 		v1beta.GET("/models/*action", s.geminiGetHandler(geminiHandlers))
 	}
 
-	// Root endpoint
+	// Root endpoint: serve proper multi-asset SPA to browsers when static/spa/index.html exists,
+	// while preserving JSON health/banner response for API clients & tests.
 	s.engine.GET("/", func(c *gin.Context) {
+		if s.tryServeSPAIndex(c) {
+			return
+		}
 		c.JSON(http.StatusOK, gin.H{
 			"message": "CLI Proxy API Server",
 			"endpoints": []string{
@@ -166,6 +170,15 @@ func (s *Server) setupRoutes() {
 				"GET /v1/models",
 			},
 		})
+	})
+
+	// Multi-asset SPA static assets & History API fallback (no .html URLs)
+	s.engine.GET("/assets/*filepath", s.serveSPAAsset)
+	s.engine.NoRoute(func(c *gin.Context) {
+		if c.Request.Method == http.MethodGet && s.tryServeSPAIndex(c) {
+			return
+		}
+		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
 	})
 
 	// OAuth callback endpoints (reuse main server port)
