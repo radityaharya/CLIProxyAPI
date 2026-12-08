@@ -23,7 +23,10 @@ func (c *SessionCache) SnapshotActiveSessions() []ActiveSessionSnapshot {
 	if c == nil {
 		return []ActiveSessionSnapshot{}
 	}
-	now := c.nowFunc()
+	now := time.Now()
+	if c.nowFunc != nil {
+		now = c.nowFunc()
+	}
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	out := make([]ActiveSessionSnapshot, 0, len(c.entries))

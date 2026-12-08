@@ -98,42 +98,49 @@ func (m *Manager) StartBackgroundQuotaPoller(ctx context.Context) {
 		var lastWatchdog time.Time
 
 		for {
-			cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
-			now := time.Now().UTC()
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Errorf("background quota poller tick recovered from panic: %v", r)
+					}
+				}()
+				cfg, _ := m.runtimeConfig.Load().(*internalconfig.Config)
+				now := time.Now().UTC()
 
-			// Always reap draining credentials that reached 0 active sessions.
-			m.reapDrainedCredentials(ctx)
+				// Always reap draining credentials that reached 0 active sessions.
+				m.reapDrainedCredentials(ctx)
 
-			// Poll quotas on configured interval (default 180s when enabled; default enabled if unset).
-			pollerEnabled := true
-			intervalSec := 180
-			watchdogSec := 120
-			if cfg != nil {
-				if cfg.Routing.QuotaPoller.IntervalSeconds > 0 {
-					intervalSec = cfg.Routing.QuotaPoller.IntervalSeconds
+				// Poll quotas on configured interval (default 180s when enabled; default enabled if unset).
+				pollerEnabled := true
+				intervalSec := 180
+				watchdogSec := 120
+				if cfg != nil {
+					if cfg.Routing.QuotaPoller.IntervalSeconds > 0 {
+						intervalSec = cfg.Routing.QuotaPoller.IntervalSeconds
+					}
+					if cfg.Routing.QuotaPoller.WatchdogIntervalSec > 0 {
+						watchdogSec = cfg.Routing.QuotaPoller.WatchdogIntervalSec
+					}
+					// Respect explicit enabled=false only if user configured poller block with interval > 0 and enabled=false.
+					if cfg.Routing.QuotaPoller.IntervalSeconds > 0 && !cfg.Routing.QuotaPoller.Enabled {
+						pollerEnabled = false
+					}
 				}
-				if cfg.Routing.QuotaPoller.WatchdogIntervalSec > 0 {
-					watchdogSec = cfg.Routing.QuotaPoller.WatchdogIntervalSec
+
+				if pollerEnabled && (lastPoll.IsZero() || now.Sub(lastPoll) >= time.Duration(intervalSec)*time.Second) {
+					lastPoll = now
+					m.PollAllQuotasOnce(ctx)
 				}
-				// Respect explicit enabled=false only if user configured poller block with interval > 0 and enabled=false.
-				if cfg.Routing.QuotaPoller.IntervalSeconds > 0 && !cfg.Routing.QuotaPoller.Enabled {
-					pollerEnabled = false
+
+				// Targeted reset watcher: if any credential's reset timestamp passed 15s+ ago, re-poll it promptly.
+				m.checkPassedResets(ctx, now)
+
+				// Proxy health watchdog.
+				if lastWatchdog.IsZero() || now.Sub(lastWatchdog) >= time.Duration(watchdogSec)*time.Second {
+					lastWatchdog = now
+					m.RunProxyWatchdogOnce(ctx)
 				}
-			}
-
-			if pollerEnabled && (lastPoll.IsZero() || now.Sub(lastPoll) >= time.Duration(intervalSec)*time.Second) {
-				lastPoll = now
-				m.PollAllQuotasOnce(ctx)
-			}
-
-			// Targeted reset watcher: if any credential's reset timestamp passed 15s+ ago, re-poll it promptly.
-			m.checkPassedResets(ctx, now)
-
-			// Proxy health watchdog.
-			if lastWatchdog.IsZero() || now.Sub(lastWatchdog) >= time.Duration(watchdogSec)*time.Second {
-				lastWatchdog = now
-				m.RunProxyWatchdogOnce(ctx)
-			}
+			}()
 
 			select {
 			case <-ctx.Done():
