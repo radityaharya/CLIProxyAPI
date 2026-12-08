@@ -62,6 +62,38 @@ CREATE TABLE IF NOT EXISTS cpa_config_revisions (
 	actor TEXT NOT NULL,
 	hash TEXT NOT NULL,
 	yaml TEXT NOT NULL
+);
+ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS requests BIGINT NOT NULL DEFAULT 1;
+ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS errors BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE cpa_usage_records ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'live';
+CREATE TABLE IF NOT EXISTS cpa_t3_usage (
+	source TEXT NOT NULL,
+	hour TIMESTAMPTZ NOT NULL,
+	driver TEXT NOT NULL DEFAULT '',
+	model TEXT NOT NULL DEFAULT 'unknown',
+	requests BIGINT NOT NULL DEFAULT 0,
+	tokens BIGINT NOT NULL DEFAULT 0,
+	input_tokens BIGINT NOT NULL DEFAULT 0,
+	output_tokens BIGINT NOT NULL DEFAULT 0,
+	cached_tokens BIGINT NOT NULL DEFAULT 0,
+	cache_creation_tokens BIGINT NOT NULL DEFAULT 0,
+	reasoning_tokens BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (source, hour, driver, model)
+);
+CREATE INDEX IF NOT EXISTS idx_cpa_t3_usage_hour ON cpa_t3_usage (hour);
+CREATE TABLE IF NOT EXISTS cpa_t3_sources (
+	source TEXT PRIMARY KEY,
+	imported_at TIMESTAMPTZ NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cpa_profile_settings (
+	id INT PRIMARY KEY CHECK (id = 1),
+	settings JSONB NOT NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE TABLE IF NOT EXISTS cpa_meta (
+	key TEXT PRIMARY KEY,
+	value TEXT NOT NULL,
+	updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );`
 	if _, errExec := pool.Exec(ctx, schema); errExec != nil {
 		pool.Close()
@@ -87,11 +119,11 @@ func (p *PostgresSink) RecordUsageAsync(ev UsageEvent) {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, err := p.pool.Exec(ctx,
-			`INSERT INTO cpa_usage_records (ts, provider, model, auth_id, api_key_hash, session_id, stream, failed, status_code, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, ttft_ms, latency_ms, estimated_usd)
-			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
+			`INSERT INTO cpa_usage_records (ts, provider, model, auth_id, api_key_hash, session_id, stream, failed, status_code, input_tokens, output_tokens, reasoning_tokens, cache_read_tokens, cache_creation_tokens, total_tokens, ttft_ms, latency_ms, estimated_usd, errors)
+			 VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
 			ev.Timestamp, ev.Provider, ev.Model, ev.AuthID, ev.APIKeyHash, ev.SessionID, ev.Stream, ev.Failed, ev.StatusCode,
 			ev.InputTokens, ev.OutputTokens, ev.ReasoningTokens, ev.CacheReadTokens, ev.CacheCreationTokens, ev.TotalTokens,
-			ev.TTFTMs, ev.LatencyMs, ev.EstimatedUSD,
+			ev.TTFTMs, ev.LatencyMs, ev.EstimatedUSD, failedCount(ev.Failed),
 		)
 		if err != nil {
 			log.WithError(err).Debug("telemetry: postgres usage insert failed")

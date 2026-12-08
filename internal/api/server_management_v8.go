@@ -62,6 +62,7 @@ func (s *Server) registerManagementV8Routes() {
 	v8.PUT("/observability/pricing", s.mgmt.PutObservabilityPricing)
 	v8.GET("/observability/burn-rate", s.mgmt.GetBurnRateForecasts)
 	v8.GET("/observability/usage-profile", s.mgmt.GetUsageProfile)
+	v8.GET("/observability/insights", s.mgmt.GetUsageInsights)
 	v8.PUT("/observability/usage-profile", s.mgmt.PutUsageProfile)
 	v8.POST("/observability/usage-profile/import", s.mgmt.PostUsageProfileImport)
 	v8.DELETE("/observability/usage-profile/seed", s.mgmt.DeleteUsageProfileSeed)

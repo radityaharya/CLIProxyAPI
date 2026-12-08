@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -261,6 +262,9 @@ func InitDefaultStore(dbPath, postgresDSN string) (*Store, error) {
 	if strings.TrimSpace(postgresDSN) != "" {
 		if pgSink, errPG := NewPostgresSink(postgresDSN); errPG == nil {
 			s.pg = pgSink
+			s.migrateBoltToPostgres()
+		} else {
+			log.WithError(errPG).Warn("telemetry: postgres unavailable, using bbolt only")
 		}
 	}
 

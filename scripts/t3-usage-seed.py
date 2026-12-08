@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Export T3 Code usage as hourly seed rows for the CLIProxyAPI usage profile.
 
-Reads only per-turn timestamps and token counts from a T3 statev2.sqlite (never
-message content), aggregates them per UTC hour, and either writes JSONL or
-uploads it to the proxy. Dry run by default.
+Reads only per-turn timestamps, model/driver names and token counts from a T3
+statev2.sqlite (never message content), aggregates them per UTC hour, driver and
+model, and either writes JSONL or uploads it to the proxy. Dry run by default.
 
   # inspect what would be sent
   t3-usage-seed.py --db ~/.t3/userdata/statev2.sqlite
@@ -34,15 +34,28 @@ from collections import defaultdict
 from datetime import datetime, timezone
 
 QUERY = """
-SELECT started_at, payload_json
-FROM orchestration_v2_projection_provider_turns
-WHERE started_at IS NOT NULL
-  AND status IN ('completed', 'failed', 'interrupted', 'cancelled')
+SELECT t.started_at,
+       t.payload_json,
+       json_extract(r.payload_json, '$.modelSelection.model'),
+       COALESCE(r.provider_instance_id, a.provider_instance_id, pt.driver, t.node_id)
+FROM orchestration_v2_projection_provider_turns t
+LEFT JOIN orchestration_v2_projection_run_attempts a ON a.attempt_id = t.run_attempt_id
+LEFT JOIN orchestration_v2_projection_runs r ON r.run_id = a.run_id
+LEFT JOIN orchestration_v2_projection_provider_threads pt ON pt.provider_thread_id = t.provider_thread_id
+WHERE t.started_at IS NOT NULL
+  AND t.status IN ('completed', 'failed', 'interrupted', 'cancelled')
 """
 
 
 def parse_ts(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def num(usage, key):
+    try:
+        return max(0, int(usage.get(key) or 0))
+    except (TypeError, ValueError):
+        return 0
 
 
 def export_hours(db_path):
@@ -54,25 +67,34 @@ def export_hours(db_path):
             if os.path.exists(src):
                 shutil.copy2(src, os.path.join(tmp, "db.sqlite" + suffix))
         con = sqlite3.connect("file:%s?mode=ro" % os.path.join(tmp, "db.sqlite"), uri=True)
-        hours = defaultdict(lambda: [0, 0])
-        for started_at, payload in con.execute(QUERY):
+        agg = defaultdict(lambda: defaultdict(int))
+        for started_at, payload, model, driver in con.execute(QUERY):
             try:
                 usage = (json.loads(payload) or {}).get("turnTokenUsage") or {}
                 ts = parse_ts(started_at)
             except (ValueError, TypeError):
                 continue
-            tokens = int(usage.get("inputTokens") or 0) + int(usage.get("outputTokens") or 0)
-            key = ts.strftime("%Y-%m-%dT%H")
-            hours[key][0] += tokens
-            hours[key][1] += 1
+            inp, out = num(usage, "inputTokens"), num(usage, "outputTokens")
+            if inp + out == 0:
+                continue
+            # T3 driver ids can look like "codex" or "node:..." when the thread row is missing.
+            driver = driver if driver and not str(driver).startswith("node:") else ""
+            key = (ts.strftime("%Y-%m-%dT%H"), driver, model or "unknown")
+            row = agg[key]
+            row["tokens"] += inp + out
+            row["requests"] += 1
+            row["input_tokens"] += inp
+            row["output_tokens"] += out
+            row["cached_tokens"] += num(usage, "cachedInputTokens")
+            row["cache_creation_tokens"] += num(usage, "cacheCreationTokens")
+            row["reasoning_tokens"] += num(usage, "reasoningTokens")
         con.close()
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
-    return [
-        {"hour": k, "tokens": v[0], "requests": v[1]}
-        for k, v in sorted(hours.items())
-        if v[0] > 0
-    ]
+    rows = []
+    for (hour, driver, model), v in sorted(agg.items()):
+        rows.append({"hour": hour, "driver": driver, "model": model, **{k: x for k, x in v.items() if x}})
+    return rows
 
 
 def read_jsonl(path):
@@ -89,7 +111,8 @@ def summarize(rows):
     tokens = sum(int(r.get("tokens") or 0) for r in rows)
     first = min((r.get("hour") or r.get("ts") or "" for r in rows), default="")
     last = max((r.get("hour") or r.get("ts") or "" for r in rows), default="")
-    return "%d hours, %d tokens, %s .. %s" % (len(rows), tokens, first, last)
+    models = len({r.get("model") for r in rows if r.get("model")})
+    return "%d rows, %d models, %d tokens, %s .. %s" % (len(rows), models, tokens, first, last)
 
 
 def upload(url, key, source, rows):
@@ -143,7 +166,7 @@ def main():
         sys.exit("--apply needs --url (or CLIPROXY_URL) and CLIPROXY_MANAGEMENT_KEY in the environment")
     result = upload(args.url, key, args.source, rows)
     imported = result.get("imported", {})
-    print("uploaded: %s hours, %s tokens" % (imported.get("hours"), imported.get("tokens")))
+    print("uploaded: %s hours, %s tokens, %s requests" % (imported.get("hours"), imported.get("tokens"), imported.get("requests")))
 
 
 if __name__ == "__main__":

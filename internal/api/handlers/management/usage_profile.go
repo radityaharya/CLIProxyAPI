@@ -2,6 +2,7 @@ package management
 
 import (
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -96,4 +97,23 @@ func (h *Handler) DeleteUsageProfileSeed(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"removed": removed, "profile": store.UsageProfile(time.Now().UTC())})
+}
+
+// GetUsageInsights returns T3 history and proxy usage breakdowns (?days=, 0 = all time).
+func (h *Handler) GetUsageInsights(c *gin.Context) {
+	store := telemetry.DefaultStore()
+	if store == nil {
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "telemetry store unavailable"})
+		return
+	}
+	days := 30
+	if raw := strings.TrimSpace(c.Query("days")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 || n > 3650 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "days must be an integer within 0..3650"})
+			return
+		}
+		days = n
+	}
+	c.JSON(http.StatusOK, store.Insights(days, time.Now().UTC()))
 }

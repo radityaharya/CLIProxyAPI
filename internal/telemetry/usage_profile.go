@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	log "github.com/sirupsen/logrus"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -73,11 +74,22 @@ func (p ProfileSettings) Validate() error {
 }
 
 // SeedHour is one hour of imported usage. Hour is a UTC "YYYY-MM-DDTHH" bucket.
+// Driver and Model are optional attribution; rows without them are stored as
+// unattributed. Tokens is input+output unless the uploader says otherwise.
 type SeedHour struct {
-	Hour     string `json:"hour"`
-	Tokens   int64  `json:"tokens"`
-	Requests int64  `json:"requests"`
+	Hour                string `json:"hour"`
+	Driver              string `json:"driver,omitempty"`
+	Model               string `json:"model,omitempty"`
+	Tokens              int64  `json:"tokens"`
+	Requests            int64  `json:"requests"`
+	InputTokens         int64  `json:"input_tokens,omitempty"`
+	OutputTokens        int64  `json:"output_tokens,omitempty"`
+	CachedTokens        int64  `json:"cached_tokens,omitempty"`
+	CacheCreationTokens int64  `json:"cache_creation_tokens,omitempty"`
+	ReasoningTokens     int64  `json:"reasoning_tokens,omitempty"`
 }
+
+func (h SeedHour) attribution() string { return h.Hour + "|" + h.Driver + "|" + h.Model }
 
 // SeedSource summarises one imported dataset (usually one machine).
 type SeedSource struct {
@@ -109,16 +121,23 @@ type UsageProfile struct {
 }
 
 // ParseSeedJSONL reads JSON lines of {"hour"|"ts", "tokens", "requests"} and
-// aggregates them per UTC hour. "ts" (RFC3339) rows are bucketed; rows lacking
-// "tokens" fall back to input_tokens+output_tokens. Blank and '#' lines are skipped.
+// aggregates them per UTC hour, driver and model. "ts" (RFC3339) rows are bucketed;
+// rows lacking "tokens" fall back to input_tokens+output_tokens. Optional fields:
+// driver, model, cached_tokens, cache_creation_tokens, reasoning_tokens.
+// Blank and '#' lines are skipped.
 func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 	type row struct {
-		Hour         string `json:"hour"`
-		TS           string `json:"ts"`
-		Tokens       int64  `json:"tokens"`
-		Requests     *int64 `json:"requests"`
-		InputTokens  int64  `json:"input_tokens"`
-		OutputTokens int64  `json:"output_tokens"`
+		Hour                string `json:"hour"`
+		TS                  string `json:"ts"`
+		Driver              string `json:"driver"`
+		Model               string `json:"model"`
+		Tokens              int64  `json:"tokens"`
+		Requests            *int64 `json:"requests"`
+		InputTokens         int64  `json:"input_tokens"`
+		OutputTokens        int64  `json:"output_tokens"`
+		CachedTokens        int64  `json:"cached_tokens"`
+		CacheCreationTokens int64  `json:"cache_creation_tokens"`
+		ReasoningTokens     int64  `json:"reasoning_tokens"`
 	}
 	agg := map[string]*SeedHour{}
 	sc := bufio.NewScanner(r)
@@ -155,17 +174,27 @@ func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 		if rw.Requests != nil {
 			requests = *rw.Requests
 		}
-		if tokens < 0 || requests < 0 {
+		if tokens < 0 || requests < 0 || rw.InputTokens < 0 || rw.OutputTokens < 0 ||
+			rw.CachedTokens < 0 || rw.CacheCreationTokens < 0 || rw.ReasoningTokens < 0 {
 			return nil, fmt.Errorf("line %d: negative values are not allowed", line)
 		}
-		key := hour.UTC().Format(profileHourLayout)
-		cur := agg[key]
+		key := SeedHour{
+			Hour:   hour.UTC().Format(profileHourLayout),
+			Driver: clipLabel(rw.Driver),
+			Model:  clipLabel(rw.Model),
+		}
+		cur := agg[key.attribution()]
 		if cur == nil {
-			cur = &SeedHour{Hour: key}
-			agg[key] = cur
+			cur = &key
+			agg[key.attribution()] = cur
 		}
 		cur.Tokens += tokens
 		cur.Requests += requests
+		cur.InputTokens += rw.InputTokens
+		cur.OutputTokens += rw.OutputTokens
+		cur.CachedTokens += rw.CachedTokens
+		cur.CacheCreationTokens += rw.CacheCreationTokens
+		cur.ReasoningTokens += rw.ReasoningTokens
 	}
 	if err := sc.Err(); err != nil {
 		return nil, fmt.Errorf("read: %v", err)
@@ -174,8 +203,36 @@ func ParseSeedJSONL(r io.Reader) ([]SeedHour, error) {
 	for _, v := range agg {
 		out = append(out, *v)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Hour < out[j].Hour })
+	sort.Slice(out, func(i, j int) bool { return out[i].attribution() < out[j].attribution() })
 	return out, nil
+}
+
+func clipLabel(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) > 128 {
+		s = s[:128]
+	}
+	return s
+}
+
+// collapseSeedHours sums attributed rows into one row per hour (the bbolt layout).
+func collapseSeedHours(rows []SeedHour) []SeedHour {
+	byHour := map[string]*SeedHour{}
+	for _, r := range rows {
+		cur := byHour[r.Hour]
+		if cur == nil {
+			cur = &SeedHour{Hour: r.Hour}
+			byHour[r.Hour] = cur
+		}
+		cur.Tokens += r.Tokens
+		cur.Requests += r.Requests
+	}
+	out := make([]SeedHour, 0, len(byHour))
+	for _, v := range byHour {
+		out = append(out, *v)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Hour < out[j].Hour })
+	return out
 }
 
 // ValidSeedSource reports whether name is a legal seed source identifier.
@@ -184,6 +241,14 @@ func ValidSeedSource(name string) bool { return seedSourcePattern.MatchString(na
 // ProfileSettings returns the stored settings merged over defaults.
 func (s *Store) ProfileSettings() ProfileSettings {
 	settings := DefaultProfileSettings()
+	if pg := s.pgSink(); pg != nil {
+		if stored, err := pg.LoadProfileSettings(); err == nil {
+			if stored != nil && stored.Validate() == nil {
+				return *stored
+			}
+			return settings
+		}
+	}
 	db := s.boltDB()
 	if db == nil {
 		return settings
@@ -215,6 +280,13 @@ func (s *Store) UpdateProfileSettings(patch ProfileSettingsPatch) (ProfileSettin
 	if err := cur.Validate(); err != nil {
 		return cur, err
 	}
+	if pg := s.pgSink(); pg != nil {
+		if err := pg.SaveProfileSettings(cur); err != nil {
+			return cur, err
+		}
+		s.invalidateProfile()
+		return cur, nil
+	}
 	db := s.boltDB()
 	if db == nil {
 		return cur, fmt.Errorf("telemetry store unavailable")
@@ -238,13 +310,15 @@ func (s *Store) ImportProfileSeed(source string, rows []SeedHour) (SeedSource, e
 	if len(rows) == 0 {
 		return meta, fmt.Errorf("no usable rows")
 	}
+	pg := s.pgSink()
 	db := s.boltDB()
-	if db == nil {
+	if db == nil && pg == nil {
 		return meta, fmt.Errorf("telemetry store unavailable")
 	}
-	meta.Hours = len(rows)
-	meta.FirstHour, meta.LastHour = rows[0].Hour, rows[0].Hour
-	for _, r := range rows {
+	hourly := collapseSeedHours(rows)
+	meta.Hours = len(hourly)
+	meta.FirstHour, meta.LastHour = hourly[0].Hour, hourly[0].Hour
+	for _, r := range hourly {
 		meta.Tokens += r.Tokens
 		meta.Requests += r.Requests
 		if r.Hour < meta.FirstHour {
@@ -254,6 +328,14 @@ func (s *Store) ImportProfileSeed(source string, rows []SeedHour) (SeedSource, e
 			meta.LastHour = r.Hour
 		}
 	}
+	if pg != nil {
+		if err := pg.ReplaceT3Source(source, rows); err != nil {
+			return meta, err
+		}
+		s.invalidateProfile()
+		return meta, nil
+	}
+	rows = hourly
 	err := db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketUsageProfile)
 		if err := deletePrefix(b, seedKeyPrefix+source+"|"); err != nil {
@@ -278,6 +360,13 @@ func (s *Store) ImportProfileSeed(source string, rows []SeedHour) (SeedSource, e
 // DeleteProfileSeed removes one source, or every source when source is empty.
 // It returns the number of sources removed.
 func (s *Store) DeleteProfileSeed(source string) (int, error) {
+	if pg := s.pgSink(); pg != nil {
+		removed, err := pg.DeleteT3Sources(source)
+		if err == nil && removed > 0 {
+			s.invalidateProfile()
+		}
+		return removed, err
+	}
 	db := s.boltDB()
 	if db == nil {
 		return 0, fmt.Errorf("telemetry store unavailable")
@@ -342,30 +431,19 @@ func (s *Store) boltDB() *bolt.DB {
 
 func (s *Store) buildUsageProfile(now time.Time) UsageProfile {
 	settings := s.ProfileSettings()
-	live := map[time.Time]float64{}
+	var live map[time.Time]float64
 	seed := map[time.Time]float64{}
 	var sources []SeedSource
 
-	if db := s.boltDB(); db != nil {
+	live = s.liveHourlyTokens()
+	if pg := s.pgSink(); pg != nil {
+		if hours, srcs, err := pg.T3SeedHours(); err == nil {
+			seed, sources = hours, srcs
+		} else {
+			log.WithError(err).Warn("telemetry: postgres seed read failed")
+		}
+	} else if db := s.boltDB(); db != nil {
 		_ = db.View(func(tx *bolt.Tx) error {
-			_ = tx.Bucket(bucketHourlyRollups).ForEach(func(k, v []byte) error {
-				key := string(k)
-				idx := strings.IndexByte(key, '|')
-				if idx < 0 {
-					return nil
-				}
-				hour, err := time.Parse(profileHourLayout, key[:idx])
-				if err != nil {
-					return nil
-				}
-				var r struct {
-					TotalTokens int64 `json:"total_tokens"`
-				}
-				if json.Unmarshal(v, &r) == nil && r.TotalTokens > 0 {
-					live[hour] += float64(r.TotalTokens)
-				}
-				return nil
-			})
 			b := tx.Bucket(bucketUsageProfile)
 			c := b.Cursor()
 			for k, v := c.Seek([]byte(seedKeyPrefix)); k != nil && strings.HasPrefix(string(k), seedKeyPrefix); k, v = c.Next() {
