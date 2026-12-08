@@ -99,7 +99,12 @@ def upload(url, key, source, rows):
         endpoint,
         data=body,
         method="POST",
-        headers={"Authorization": "Bearer " + key, "Content-Type": "application/x-ndjson"},
+        headers={
+            "Authorization": "Bearer " + key,
+            "Content-Type": "application/x-ndjson",
+            # Cloudflare in front of the proxy blocks urllib's default User-Agent (error 1010).
+            "User-Agent": "t3-usage-seed/1.0 (curl-compatible)",
+        },
     )
     try:
         with urllib.request.urlopen(req, timeout=60) as resp:
