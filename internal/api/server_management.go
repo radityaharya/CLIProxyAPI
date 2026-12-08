@@ -283,6 +283,9 @@ func (s *Server) pluginManagementNoRoute(c *gin.Context) {
 		return
 	}
 	if path != "/v0/management" && !strings.HasPrefix(path, "/v0/management/") {
+		if c.Request.Method == http.MethodGet && s.tryServeSPAIndex(c) {
+			return
+		}
 		c.AbortWithStatus(http.StatusNotFound)
 		return
 	}

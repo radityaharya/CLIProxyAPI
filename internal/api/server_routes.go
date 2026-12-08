@@ -172,14 +172,8 @@ func (s *Server) setupRoutes() {
 		})
 	})
 
-	// Multi-asset SPA static assets & History API fallback (no .html URLs)
+	// Multi-asset SPA static assets (History API fallback handled in pluginManagementNoRoute)
 	s.engine.GET("/assets/*filepath", s.serveSPAAsset)
-	s.engine.NoRoute(func(c *gin.Context) {
-		if c.Request.Method == http.MethodGet && s.tryServeSPAIndex(c) {
-			return
-		}
-		c.JSON(http.StatusNotFound, gin.H{"error": "not found"})
-	})
 
 	// OAuth callback endpoints (reuse main server port)
 	// These endpoints receive provider redirects and persist
