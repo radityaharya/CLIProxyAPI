@@ -75,23 +75,32 @@ func (s *Store) Insights(days int, filter string, now time.Time) InsightsRespons
 	ctx, cancel := pgCtx()
 	defer cancel()
 
-	args := []any{settings.Timezone}
-	var conds []string
+	// Two placeholder layouts: queries that need the timezone bind it as $1 and the
+	// cutoff as $2; plain aggregates bind only the cutoff as $1.
+	var plain, withTZ []string
+	plainArgs := []any{}
+	tzArgs := []any{settings.Timezone}
 	if days > 0 {
-		args = append(args, now.UTC().Add(-time.Duration(days)*24*time.Hour))
-		conds = append(conds, "ts >= $2")
+		cutoff := now.UTC().Add(-time.Duration(days) * 24 * time.Hour)
+		plainArgs = append(plainArgs, cutoff)
+		tzArgs = append(tzArgs, cutoff)
+		plain = append(plain, "ts >= $1")
+		withTZ = append(withTZ, "ts >= $2")
 	}
 	switch filter {
 	case "imported":
-		conds = append(conds, importedPredicate)
+		plain = append(plain, importedPredicate)
+		withTZ = append(withTZ, importedPredicate)
 	case "live":
-		conds = append(conds, "NOT ("+importedPredicate+")")
+		plain = append(plain, "NOT ("+importedPredicate+")")
+		withTZ = append(withTZ, "NOT ("+importedPredicate+")")
 	}
-	where := ""
-	if len(conds) > 0 {
-		where = " WHERE " + strings.Join(conds, " AND ")
+	where, whereTZ := "", ""
+	if len(plain) > 0 {
+		where = " WHERE " + strings.Join(plain, " AND ")
+		whereTZ = " WHERE " + strings.Join(withTZ, " AND ")
 	}
-	groupArgs := args[1:]
+	groupArgs, args := plainArgs, tzArgs
 	const sums = `COALESCE(SUM(requests),0), COALESCE(SUM(total_tokens),0), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0),
  COALESCE(SUM(reasoning_tokens),0), COALESCE(SUM(cache_read_tokens),0), COALESCE(SUM(cache_creation_tokens),0), COALESCE(SUM(estimated_usd),0)`
 
@@ -142,7 +151,7 @@ func (s *Store) Insights(days int, filter string, now time.Time) InsightsRespons
 	dayRows, err := pg.pool.Query(ctx,
 		`SELECT to_char(ts AT TIME ZONE $1, 'YYYY-MM-DD'), COALESCE(SUM(requests),0), COALESCE(SUM(total_tokens),0),
 		        COALESCE(SUM(total_tokens) FILTER (WHERE `+importedPredicate+`),0)
-		 FROM cpa_usage_records`+where+` GROUP BY 1 ORDER BY 1`, args...)
+		 FROM cpa_usage_records`+whereTZ+` GROUP BY 1 ORDER BY 1`, args...)
 	if err != nil {
 		return fail(err)
 	}
@@ -161,7 +170,7 @@ func (s *Store) Insights(days int, filter string, now time.Time) InsightsRespons
 
 	heat, err := pg.pool.Query(ctx,
 		`SELECT EXTRACT(DOW FROM ts AT TIME ZONE $1)::int, EXTRACT(HOUR FROM ts AT TIME ZONE $1)::int, COALESCE(SUM(total_tokens),0)
-		 FROM cpa_usage_records`+where+` GROUP BY 1, 2`, args...)
+		 FROM cpa_usage_records`+whereTZ+` GROUP BY 1, 2`, args...)
 	if err != nil {
 		return fail(err)
 	}

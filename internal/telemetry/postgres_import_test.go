@@ -103,6 +103,14 @@ func TestPostgresProfileAndInsights(t *testing.T) {
 		t.Fatalf("heatmap should use the profile timezone: %+v", imported.Heatmap[2])
 	}
 
+	for _, days := range []int{0, 7, 30} {
+		for _, filter := range []string{"all", "live", "imported"} {
+			if r := store2.Insights(days, filter, now); !r.Available {
+				t.Fatalf("insights days=%d filter=%s: %s", days, filter, r.Reason)
+			}
+		}
+	}
+
 	if n, err := store2.DeleteProfileSeed("laptop"); err != nil || n != 1 {
 		t.Fatalf("delete: %d %v", n, err)
 	}
