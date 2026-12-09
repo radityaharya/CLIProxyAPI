@@ -295,15 +295,34 @@ func ComputeAuthPaceScore(auth *Auth, model string, now time.Time) AuthPaceSnaps
 		return AuthPaceSnapshot{Status: "unknown"}
 	}
 
+	// When a credential has a weekly window, that is the budget that can actually be
+	// wasted: a 5h window refills on its own, and spending it still draws on the
+	// weekly cap. Short windows then only count against an account (burning too
+	// fast), never in favour of it (an idle 5h window about to roll over).
+	hasWeekly := false
+	for _, w := range windows {
+		if isWeeklyWindow(w.Window) {
+			hasWeekly = true
+			break
+		}
+	}
+	slackFor := func(w AuthPaceWindow) float64 {
+		if hasWeekly && !isWeeklyWindow(w.Window) && w.PaceSlack > 0 {
+			return 0
+		}
+		return w.PaceSlack
+	}
+
 	// Combine windows: weight the tightest (minimum slack) window at 65% and the average at 35%
 	// so an account burning fast on weekly cannot hide behind a freshly reset 5h window.
-	minSlack := windows[0].PaceSlack
+	minSlack := slackFor(windows[0])
 	sumSlack := 0.0
 	for _, w := range windows {
-		if w.PaceSlack < minSlack {
-			minSlack = w.PaceSlack
+		slack := slackFor(w)
+		if slack < minSlack {
+			minSlack = slack
 		}
-		sumSlack += w.PaceSlack
+		sumSlack += slack
 	}
 	avgSlack := sumSlack / float64(len(windows))
 	healthPenalty := DefaultAuthHealthTracker().SoftPenalty(auth.ID)

@@ -25,8 +25,17 @@ func TestPaceAwareSelector_SpendsQuotaThatExpiresFirst(t *testing.T) {
 		"Anthropic-Ratelimit-Unified-7d-Reset":       formatUnix(now.Add(21 * time.Hour)),
 	}}}
 
+	// An idle 5h window that rolls over in minutes is not waste: its weekly quota
+	// has four days left, so it must not outrank the expiring weekly quota.
+	rolling := &Auth{ID: "claude-rolling", Provider: "claude", Quota: QuotaState{ObservedAt: now, Signals: map[string]string{
+		"Anthropic-Ratelimit-Unified-5h-Utilization": "0.01",
+		"Anthropic-Ratelimit-Unified-5h-Reset":       formatUnix(now.Add(5 * time.Minute)),
+		"Anthropic-Ratelimit-Unified-7d-Utilization": "0.33",
+		"Anthropic-Ratelimit-Unified-7d-Reset":       formatUnix(now.Add(103 * time.Hour)),
+	}}}
+
 	sel := &PaceAwareSelector{}
-	picked, err := sel.Pick(context.Background(), "claude", "claude-sonnet-5-5", cliproxyexecutor.Options{}, []*Auth{pro, team})
+	picked, err := sel.Pick(context.Background(), "claude", "claude-sonnet-5-5", cliproxyexecutor.Options{}, []*Auth{pro, rolling, team})
 	if err != nil {
 		t.Fatal(err)
 	}
