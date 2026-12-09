@@ -174,6 +174,8 @@ type AnalyticsBucketPoint struct {
 	CacheHitRatioPct float64 `json:"cache_hit_ratio_pct"`
 	TTFTP50Ms        int64   `json:"ttft_p50_ms"`
 	EstimatedUSD     float64 `json:"estimated_usd"`
+	// Accounts is requests per credential (auth id) in this bucket, so the UI can show where traffic landed.
+	Accounts map[string]int64 `json:"accounts,omitempty"`
 }
 
 // AnalyticsGroupRow summarizes metrics for a single model, provider, or credential.
@@ -591,6 +593,7 @@ func (s *Store) QueryAnalytics(window string, now time.Time) AnalyticsResponse {
 	}
 	total := &acc{}
 	byBucket := make(map[string]*acc)
+	bucketAccounts := make(map[string]map[string]int64)
 	byModel := make(map[string]*acc)
 	byProvider := make(map[string]*acc)
 	byAccount := make(map[string]*acc)
@@ -650,6 +653,14 @@ func (s *Store) QueryAnalytics(window string, now time.Time) AnalyticsResponse {
 				total.ttfts = append(total.ttfts, r.TTFTSamples...)
 			}
 			addTo(byBucket, r.Bucket, r)
+			acctKey := r.AuthID
+			if acctKey == "" {
+				acctKey = "unknown"
+			}
+			if bucketAccounts[r.Bucket] == nil {
+				bucketAccounts[r.Bucket] = make(map[string]int64)
+			}
+			bucketAccounts[r.Bucket][acctKey] += r.Requests
 			addTo(byModel, r.Model, r)
 			addTo(byProvider, r.Provider, r)
 			addTo(byAccount, r.AuthID, r)
@@ -703,6 +714,7 @@ func (s *Store) QueryAnalytics(window string, now time.Time) AnalyticsResponse {
 			CacheHitRatioPct: cacheRatio(a.cacheRead, a.inTok),
 			TTFTP50Ms:        percentileInt64(a.ttfts, 50),
 			EstimatedUSD:     math.Round(a.usd*100) / 100,
+			Accounts:         bucketAccounts[k],
 		})
 	}
 
