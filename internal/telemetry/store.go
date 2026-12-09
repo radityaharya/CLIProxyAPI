@@ -540,7 +540,7 @@ func (s *Store) QueryAnalytics(window string, now time.Time) AnalyticsResponse {
 		now = now.UTC()
 	}
 	window = strings.ToLower(strings.TrimSpace(window))
-	useHourly := window == "24h"
+	useHourly := window == "24h" || window == "7d"
 	var cutoff string
 	switch window {
 	case "24h":
@@ -549,7 +549,7 @@ func (s *Store) QueryAnalytics(window string, now time.Time) AnalyticsResponse {
 		cutoff = now.Add(-30 * 24 * time.Hour).Format("2006-01-02")
 	default:
 		window = "7d"
-		cutoff = now.Add(-7 * 24 * time.Hour).Format("2006-01-02")
+		cutoff = now.Add(-7 * 24 * time.Hour).Format("2006-01-02T15")
 	}
 
 	resp := AnalyticsResponse{
