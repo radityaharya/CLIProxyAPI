@@ -710,12 +710,23 @@ func ParseUsageProbeQuotaSignals(provider string, requestURL string, body []byte
 		if !strings.Contains(path, "/api/oauth/usage") {
 			return nil
 		}
-		var payload map[string]struct {
+		// The usage payload mixes window objects with arrays, booleans and nulls
+		// ("limits", "member_dashboard_available", ...). Decode each window on its
+		// own so one non-object field cannot discard every window.
+		type claudeUsageWindow struct {
 			Utilization *float64 `json:"utilization"`
 			ResetsAt    string   `json:"resets_at"`
 		}
-		if errUnmarshal := json.Unmarshal(body, &payload); errUnmarshal != nil {
+		var raw map[string]json.RawMessage
+		if errUnmarshal := json.Unmarshal(body, &raw); errUnmarshal != nil {
 			return nil
+		}
+		payload := make(map[string]claudeUsageWindow, 4)
+		for key, value := range raw {
+			var win claudeUsageWindow
+			if json.Unmarshal(value, &win) == nil {
+				payload[key] = win
+			}
 		}
 		mapping := []struct {
 			jsonKey   string

@@ -22,6 +22,7 @@ const (
 	AlertEventPoolRecovered       = "pool_recovered"
 	AlertEventProjectedExhaustion = "projected_exhaustion"
 	AlertEventProxyDown           = "proxy_down"
+	AlertEventQuotaExpiring       = "quota_expiring"
 )
 
 // ProxyHealthStatus holds the latest health check result for one upstream proxy URL.
@@ -213,7 +214,9 @@ func (m *Manager) PollAllQuotasOnce(ctx context.Context) (okCount int, errCount 
 		if prov != "claude" && prov != "codex" && prov != "antigravity" {
 			continue
 		}
-		if err := m.pollSingleAuthQuota(ctx, a); err != nil {
+		err := m.pollSingleAuthQuota(ctx, a)
+		logQuotaPollOutcome(a, err)
+		if err != nil {
 			errCount++
 		} else {
 			okCount++
@@ -301,6 +304,9 @@ func (m *Manager) pollSingleAuthQuota(ctx context.Context, a *Auth) error {
 	}
 	signals := ParseUsageProbeQuotaSignals(prov, reqURL, data, resp.Header)
 	if len(signals) == 0 {
+		if prov == "claude" || prov == "codex" {
+			return fmt.Errorf("usage probe returned no quota windows")
+		}
 		return nil
 	}
 	now := time.Now().UTC()
@@ -358,6 +364,19 @@ func recordBurnSamplesAndAlert(a *Auth, now time.Time) {
 			floor = weeklyFloor
 		}
 		fc := store.ForecastBurnRate(a.ID, w.Window, w.RemainingPercent, floor, w.ResetAt, now)
+		if wv := ClassifyQuotaWindow(w.Window, w.RemainingPercent, floor, fc.VelocityPctPerHour, w.ResetAt, now); wv.Kind == VerdictUseNow && !a.Disabled {
+			label := strings.TrimSpace(a.Label)
+			if label == "" {
+				label = a.ID
+			}
+			DefaultAlertDispatcher().Emit(AlertPayload{
+				Event:    AlertEventQuotaExpiring,
+				Severity: "info",
+				Title:    fmt.Sprintf("Quota expiring: %s", label),
+				Message:  fmt.Sprintf("%s (%s window): %s. New sessions are being steered there.", label, w.Window, wv.Headline),
+				Target:   a.ID + ":" + w.Window + ":expiring",
+			})
+		}
 		if !fc.SurvivesToReset && fc.ETAToReserveSeconds != nil && *fc.ETAToReserveSeconds > 0 && *fc.ETAToReserveSeconds < 7200 {
 			label := strings.TrimSpace(a.Label)
 			if label == "" {
@@ -438,4 +457,26 @@ func (m *Manager) RunProxyWatchdogOnce(ctx context.Context) []ProxyHealthStatus 
 
 func timeNowUTC() time.Time {
 	return time.Now().UTC()
+}
+
+var quotaPollLastError sync.Map // auth ID -> last error string
+
+// logQuotaPollOutcome logs a poll failure when it first appears or changes, and
+// a recovery once, so a broken probe is visible without flooding the log.
+func logQuotaPollOutcome(a *Auth, err error) {
+	if a == nil {
+		return
+	}
+	if err == nil {
+		if _, had := quotaPollLastError.LoadAndDelete(a.ID); had {
+			log.Infof("quota poll recovered for %s", a.ID)
+		}
+		return
+	}
+	msg := err.Error()
+	if prev, ok := quotaPollLastError.Load(a.ID); ok && prev.(string) == msg {
+		return
+	}
+	quotaPollLastError.Store(a.ID, msg)
+	log.Warnf("quota poll failed for %s: %s", a.ID, msg)
 }

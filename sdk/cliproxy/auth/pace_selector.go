@@ -60,6 +60,10 @@ func (s *PaceAwareSelector) Pick(ctx context.Context, provider, model string, op
 		s.recordPick(provider, model, available[0].ID)
 		return available[0], nil
 	}
+	if pinned := pinnedAuthFor(provider, available, now); pinned != nil {
+		s.recordPick(provider, model, pinned.ID)
+		return pinned, nil
+	}
 
 	type scoredCandidate struct {
 		auth  *Auth
@@ -182,10 +186,17 @@ func ComputeAuthPaceScore(auth *Auth, model string, now time.Time) AuthPaceSnaps
 				timeLeft = 0
 			}
 			idealRemaining = (float64(timeLeft) / float64(windowDur)) * 100.0
-			// Slight bonus when usable quota is about to expire (use it before reset).
+			// Use-it-or-lose-it: quota above the floor that resets soon is worth
+			// spending first. The bonus grows as the reset approaches, so an account
+			// about to forfeit its weekly quota outranks one that resets in days.
 			usable := remainingPct - floor
-			if usable > 10 && timeLeft < windowDur/3 {
-				expiryBonus = math.Min(12.0, usable*0.15)
+			horizon := windowDur / 3
+			if windowDur >= paceWindowWeekly {
+				horizon = 48 * time.Hour
+			}
+			if usable > 5 && timeLeft < horizon {
+				urgency := 1.0 - float64(timeLeft)/float64(horizon)
+				expiryBonus = math.Min(25.0, usable*(0.2+0.4*urgency))
 			}
 		} else {
 			// No reset timestamp: fall back to headroom centered around 50%.

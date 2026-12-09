@@ -72,3 +72,4 @@ docker-compose.override.yml
 
 # Local telemetry store (holds config snapshots)
 /data
+.gotify-app-token

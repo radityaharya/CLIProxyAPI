@@ -43,6 +43,9 @@ func (s *Server) registerManagementV8Routes() {
 	}
 	v8.GET("/routing/session-affinity", mgmtV8.GetSessionAffinity)
 	v8.DELETE("/routing/session-affinity", mgmtV8.DeleteSessionAffinity)
+	v8.GET("/routing/plan", mgmtV8.GetRoutingPlan)
+	v8.PUT("/routing/next-session", mgmtV8.PutNextSessionPin)
+	v8.DELETE("/routing/next-session", mgmtV8.DeleteNextSessionPin)
 	v8.GET("/routing/decisions", s.mgmt.GetRoutingDecisions)
 	v8.DELETE("/routing/decisions", s.mgmt.ClearRoutingDecisions)
 	v8.POST("/routing/simulate", s.mgmt.PostRoutingSimulate)

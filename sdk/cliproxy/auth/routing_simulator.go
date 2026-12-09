@@ -104,6 +104,14 @@ func (m *Manager) SimulateRouting(providers []string, model, sessionID string) R
 				}
 			}
 		}
+		if picked == nil && strings.Contains(res.Strategy, "pace-aware") {
+			for _, p := range providers {
+				if pinned := pinnedAuthFor(p, eligible, now); pinned != nil {
+					picked = pinned
+					break
+				}
+			}
+		}
 		if picked == nil {
 			if strings.Contains(res.Strategy, "pace-aware") {
 				sort.Slice(eligible, func(i, j int) bool {

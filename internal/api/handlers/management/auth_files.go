@@ -847,6 +847,7 @@ func (h *Handler) buildAuthFileEntryLocked(auth *coreauth.Auth, quota authFileQu
 	if pace := coreauth.ComputeAuthPaceScore(auth, "", nowUTC); pace.HasSignal {
 		entry["pace"] = pace
 	}
+	entry["verdict"] = coreauth.ComputeQuotaVerdict(auth, nowUTC)
 	if health, okHealth := coreauth.DefaultAuthHealthTracker().Get(auth.ID); okHealth {
 		entry["health"] = health
 	}

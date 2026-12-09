@@ -168,6 +168,10 @@ func (d *AlertDispatcher) Emit(payload AlertPayload) bool {
 	if cooldownSec <= 0 {
 		cooldownSec = defaultAlertCooldownSeconds
 	}
+	// Expiring quota stays true for up to two days; one nudge per half day is enough.
+	if payload.Event == AlertEventQuotaExpiring && cooldownSec < 12*3600 {
+		cooldownSec = 12 * 3600
+	}
 	dedupeKey := normalizeAlertEventName(payload.Event) + ":" + strings.ToLower(strings.TrimSpace(payload.Target))
 	if payload.Event != AlertEventTest {
 		if last, ok := d.lastSent[dedupeKey]; ok && now.Sub(last) < time.Duration(cooldownSec)*time.Second {

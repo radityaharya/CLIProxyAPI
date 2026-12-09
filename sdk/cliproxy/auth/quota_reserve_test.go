@@ -270,3 +270,24 @@ func TestManager_QuotaReserveHardStopFailoverAndOverride(t *testing.T) {
 		t.Fatal("expected claude-b (8% left) unblocked after lowering global floor to 5%")
 	}
 }
+
+func TestParseUsageProbeQuotaSignalsClaudeToleratesNonWindowFields(t *testing.T) {
+	body := []byte(`{
+		"five_hour": {"utilization": 5.0, "resets_at": "2026-12-09T05:49:59.807853+00:00"},
+		"seven_day": {"utilization": 24.0, "resets_at": "2026-12-14T23:59:59.807874+00:00"},
+		"seven_day_opus": null,
+		"limits": [{"kind": "session", "percent": 5}],
+		"member_dashboard_available": false,
+		"extra_usage": {"is_enabled": false}
+	}`)
+	got := ParseUsageProbeQuotaSignals("claude", "https://api.anthropic.com/api/oauth/usage", body, nil)
+	if got.Get("Anthropic-Ratelimit-Unified-5h-Utilization") != "0.0500" {
+		t.Fatalf("5h utilization = %q", got.Get("Anthropic-Ratelimit-Unified-5h-Utilization"))
+	}
+	if got.Get("Anthropic-Ratelimit-Unified-7d-Utilization") != "0.2400" {
+		t.Fatalf("7d utilization = %q", got.Get("Anthropic-Ratelimit-Unified-7d-Utilization"))
+	}
+	if got.Get("Anthropic-Ratelimit-Unified-7d-Reset") == "" {
+		t.Fatal("7d reset missing")
+	}
+}
