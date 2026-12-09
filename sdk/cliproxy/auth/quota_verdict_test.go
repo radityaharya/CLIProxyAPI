@@ -37,3 +37,21 @@ func TestClassifyQuotaWindow(t *testing.T) {
 		t.Fatalf("use-now detail = %v %q", got.ForfeitPercent, got.Headline)
 	}
 }
+
+func TestWeeklySustainedVelocity(t *testing.T) {
+	now := time.Date(2026, 12, 9, 4, 0, 0, 0, time.UTC)
+	// 68% used, 150h into the week: ~0.45%/h regardless of a 14%/h burst.
+	v := weeklySustainedVelocity(32, now.Add(18*time.Hour), now, 14)
+	if v < 0.44 || v > 0.46 {
+		t.Fatalf("sustained velocity = %v, want ~0.45", v)
+	}
+	// Early in the week the live rate is kept.
+	if got := weeklySustainedVelocity(95, now.Add(160*time.Hour), now, 3); got != 3 {
+		t.Fatalf("early-week velocity = %v, want live 3", got)
+	}
+	// Burning 32%% at 0.45%%/h over 18h leaves ~19%% to forfeit: use now, not at risk.
+	wv := ClassifyQuotaWindow("7d", 32, 5, v, now.Add(18*time.Hour), now)
+	if wv.Kind != VerdictUseNow {
+		t.Fatalf("kind = %s (%s), want use_now", wv.Kind, wv.Headline)
+	}
+}

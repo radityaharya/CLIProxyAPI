@@ -92,7 +92,11 @@ func ClassifyQuotaWindow(window string, remaining, floor, velocity float64, rese
 		out.ETAToFloorSeconds = &eta
 		if hoursLeft >= 0 && float64(eta) < hoursLeft*3600 {
 			out.Kind = VerdictAtRisk
-			out.Headline = fmt.Sprintf("Hits floor in %s at this rate, before reset", formatVerdictDuration(time.Duration(eta)*time.Second))
+			pace := "at this rate"
+			if isWeeklyWindow(window) {
+				pace = "at this week's pace"
+			}
+			out.Headline = fmt.Sprintf("Hits floor in %s %s, before reset", formatVerdictDuration(time.Duration(eta)*time.Second), pace)
 			return out
 		}
 	}
@@ -135,6 +139,9 @@ func ComputeQuotaVerdict(a *Auth, now time.Time) QuotaVerdict {
 			fc := store.ForecastBurnRate(a.ID, w.Window, w.RemainingPercent, floor, w.ResetAt, now)
 			velocity = fc.VelocityPctPerHour
 		}
+		if isWeeklyWindow(w.Window) {
+			velocity = weeklySustainedVelocity(w.RemainingPercent, w.ResetAt, now, velocity)
+		}
 		wv := ClassifyQuotaWindow(w.Window, w.RemainingPercent, floor, velocity, w.ResetAt, now)
 		best.Windows = append(best.Windows, wv)
 		if verdictRank[wv.Kind] > verdictRank[best.Kind] ||
@@ -144,6 +151,28 @@ func ComputeQuotaVerdict(a *Auth, now time.Time) QuotaVerdict {
 	}
 	return best
 }
+
+// weeklySustainedVelocity is the burn rate to project a weekly window with.
+// The live EWMA rate measures a coding burst; nobody keeps that up for days, so
+// projecting it over a week makes every busy account look doomed. The week's own
+// average (used so far / time elapsed) already includes idle nights. Early in the
+// week the average is too noisy, so the live rate is used until 12h have passed.
+func weeklySustainedVelocity(remaining float64, resetAt, now time.Time, live float64) float64 {
+	if resetAt.IsZero() || !resetAt.After(now) {
+		return live
+	}
+	elapsed := weeklyWindowDuration - resetAt.Sub(now)
+	if elapsed < 12*time.Hour {
+		return live
+	}
+	used := 100 - remaining
+	if used <= 0 {
+		return 0
+	}
+	return used / elapsed.Hours()
+}
+
+const weeklyWindowDuration = 7 * 24 * time.Hour
 
 func forfeitOf(v QuotaVerdict) float64 {
 	for _, w := range v.Windows {

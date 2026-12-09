@@ -364,7 +364,11 @@ func recordBurnSamplesAndAlert(a *Auth, now time.Time) {
 			floor = weeklyFloor
 		}
 		fc := store.ForecastBurnRate(a.ID, w.Window, w.RemainingPercent, floor, w.ResetAt, now)
-		if wv := ClassifyQuotaWindow(w.Window, w.RemainingPercent, floor, fc.VelocityPctPerHour, w.ResetAt, now); wv.Kind == VerdictUseNow && !a.Disabled {
+		verdictVelocity := fc.VelocityPctPerHour
+		if isWeeklyWindow(w.Window) {
+			verdictVelocity = weeklySustainedVelocity(w.RemainingPercent, w.ResetAt, now, verdictVelocity)
+		}
+		if wv := ClassifyQuotaWindow(w.Window, w.RemainingPercent, floor, verdictVelocity, w.ResetAt, now); wv.Kind == VerdictUseNow && !a.Disabled {
 			label := strings.TrimSpace(a.Label)
 			if label == "" {
 				label = a.ID
