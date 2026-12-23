@@ -45,9 +45,9 @@ func TestWeeklySustainedVelocity(t *testing.T) {
 	if v < 0.44 || v > 0.46 {
 		t.Fatalf("sustained velocity = %v, want ~0.45", v)
 	}
-	// Early in the week the live rate is kept.
-	if got := weeklySustainedVelocity(95, now.Add(160*time.Hour), now, 3); got != 3 {
-		t.Fatalf("early-week velocity = %v, want live 3", got)
+	// Just after a reset, a burst is spread over 12h instead of projected across the week.
+	if got := weeklySustainedVelocity(92, now.Add(166*time.Hour), now, 5.71); got < 0.66 || got > 0.67 {
+		t.Fatalf("early-week velocity = %v, want ~0.67", got)
 	}
 	// Burning 32%% at 0.45%%/h over 18h leaves ~19%% to forfeit: use now, not at risk.
 	wv := ClassifyQuotaWindow("7d", 32, 5, v, now.Add(18*time.Hour), now)

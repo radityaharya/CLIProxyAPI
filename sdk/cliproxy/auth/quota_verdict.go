@@ -156,14 +156,14 @@ func ComputeQuotaVerdict(a *Auth, now time.Time) QuotaVerdict {
 // The live EWMA rate measures a coding burst; nobody keeps that up for days, so
 // projecting it over a week makes every busy account look doomed. The week's own
 // average (used so far / time elapsed) already includes idle nights. Early in the
-// week the average is too noisy, so the live rate is used until 12h have passed.
+// week the usage so far is itself one burst, so it is spread over at least 12h.
 func weeklySustainedVelocity(remaining float64, resetAt, now time.Time, live float64) float64 {
 	if resetAt.IsZero() || !resetAt.After(now) {
 		return live
 	}
 	elapsed := weeklyWindowDuration - resetAt.Sub(now)
 	if elapsed < 12*time.Hour {
-		return live
+		elapsed = 12 * time.Hour
 	}
 	used := 100 - remaining
 	if used <= 0 {
